@@ -220,12 +220,13 @@ fn v1_v13_dry_run_and_status_are_strictly_read_only() {
     let before = (snapshot(&e.root), snapshot(&bare));
     for args in [
         vec!["--dry"],
-        vec!["--dry-run", "--install", "-y"],
-        vec!["sync", "--dry", "--on-conflict", "adopt"],
+        vec!["--dry-run", "-y"],
+        vec!["--dry", "--on-conflict", "adopt"],
         vec!["link", "--dry"],
         vec!["unlink", "--dry"],
         vec!["install", "--dry"],
         vec!["status"],
+        vec!["status", "-v"],
         vec!["config"],
     ] {
         e.run(&args);
@@ -268,7 +269,7 @@ fn v3_conflict_without_tty_or_with_abort_changes_nothing() {
     let before = snapshot(&e.root);
     e.fail(&["link"]);
     e.fail(&["link", "--on-conflict", "abort"]);
-    e.fail(&["sync", "-y"]);
+    e.fail(&["-y"]);
     assert_eq!(snapshot(&e.root), before);
 }
 
@@ -345,6 +346,8 @@ fn v6_relative_stow_links_normalized_foreign_untouched() {
     e.ok(&["unlink"]);
     assert!(!e.home.join(".config/tmux").exists());
     assert!(is_link(&e.home.join(".foreign")));
+    // never created by dots (untracked stow leftover): left alone
+    assert!(is_link(&e.home.join(".gone")));
 }
 
 // ------------------------------------------------------------------ V7
@@ -532,11 +535,13 @@ fn v16_setup_script_runs_in_repo_and_is_idempotent() {
 }
 
 #[test]
-fn v17_installs_false_skips_sync_install_but_not_explicit_install() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
+fn v17_installs_false_init_and_sync_never_install() {
+    let e = Env::new();
+    put(&e.repo.join("dots.toml"), SCRIPTED);
     marker_script(&e);
-    let out = e.ok(&["sync", "--install"]);
-    assert!(out.contains("installs = false"), "{out}");
+    e.ok(&["init", "--profile", "full", "--no-install"]);
+    assert!(!e.repo.join("ran").exists());
+    e.ok(&[]);
     assert!(!e.repo.join("ran").exists());
     let out = e.ok(&["install"]);
     assert!(out.contains("running because you asked"), "{out}");
@@ -556,7 +561,7 @@ fn add_setup_creates_working_template() {
 }
 
 #[test]
-fn config_shows_and_validates_after_edit() {
+fn config_shows_and_validates() {
     let e = Env::standard();
     let out = e.ok(&["config"]);
     assert!(
@@ -565,23 +570,22 @@ fn config_shows_and_validates_after_edit() {
             && out.contains("config ok"),
         "{out}"
     );
-    let editor = e.root.join("editor.sh");
-    put(&editor, "printf 'profiles = [\"bogus\"]\\n' > \"$1\"\n");
-    let out = e
-        .cmd(&["config", "edit"])
-        .env("EDITOR", format!("sh {}", editor.display()))
-        .env_remove("VISUAL")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&o_err(&out)).into_owned();
-    assert!(
-        !out.status.success() && text.contains("unknown profile `bogus`"),
-        "{text}"
-    );
+    e.set_config(&["bogus"], false);
+    let out = e.fail(&["config"]);
+    assert!(out.contains("unknown profile `bogus`"), "{out}");
 }
 
-fn o_err(o: &Output) -> Vec<u8> {
-    [o.stdout.clone(), o.stderr.clone()].concat()
+#[test]
+fn status_counts_by_default_lists_with_verbose() {
+    let e = Env::standard();
+    put(&e.repo.join("base/.zshrc"), "z");
+    let out = e.ok(&["status"]);
+    assert!(
+        out.contains("create 1") && out.contains("status -v") && !out.contains("~/.zshrc"),
+        "{out}"
+    );
+    let out = e.ok(&["status", "-v"]);
+    assert!(out.contains("+ link ~/.zshrc"), "{out}");
 }
 
 // ------------------------------------------------------------------ V11
@@ -677,7 +681,7 @@ fn greenfield_init_then_sync_commits() {
             .contains("profiles = [\"base\"]")
     );
     assert!(e.repo.join("README.md").exists());
-    let out = e.ok(&["sync", "-m", "first"]);
+    let out = e.ok(&["-m", "first"]);
     assert!(out.contains("committed: first"), "{out}");
     assert!(!e.home.join(".gitkeep").exists());
 }
@@ -799,5 +803,7 @@ fn global_dir_flag_works_with_subcommands() {
     e.ok(&["--dir", d, "--dry"]);
     // sync-only flags make no sense with another subcommand
     let out = e.fail(&["-y", "link"]);
-    assert!(out.contains("only apply to sync"), "{out}");
+    assert!(out.contains("belong to `dots`"), "{out}");
+    e.fail(&["sync"]);
+    e.fail(&["--install"]);
 }

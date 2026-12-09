@@ -11,7 +11,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Machine config (user-edited) at `~/.config/dots/config.toml`; tool-managed state at `~/.local/state/dots/` (`state.toml`, `backups/<timestamp>/`). Neither is ever inside the repo.
 - Resolve `$HOME` from `HOME` env var (keeps integration tests deterministic and isolated).
 - Symlinks always file-level (no directory folding) and absolute paths.
-- Daily `dots` / `dots sync` never installs unless `--install`. Installs run on `dots init` and `dots install`.
+- Daily `dots` never installs. Installs run on `dots init` and `dots install`.
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
 - Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
@@ -38,21 +38,22 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `backups/<YYYYMMDD-HHMMSS>/<rel_path>`: automatic copy before `[r]estore` replaces a diverging regular file.
 
 ### I.cli (`dots`)
+- Rule: one command per intent; flags only change how/how much, never what.
 - Global optional override: `--dir <path>`.
-- `dots` / `dots sync [--dry|--dry-run] [-y|--yes] [--install] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — `git pull --autostash` → reconcile links → optional install → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → show changed files summary + push prompt (`[y/N]`, skipped with `-y`). Repos without remote skip pull/push cleanly.
-- `dots link [--dry|--dry-run] [--on-conflict prompt|abort|adopt|restore]` — reconcile symlinks only (no git).
-- `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
-- `dots status` — read-only overview: config path, repo, OS, profiles, installs flag, active modules/installs, setup scripts, link plan summary, git status.
-- `dots init [url] [--profile <p>]... [--no-install] [-y|--yes] [--on-conflict prompt|abort|adopt|restore]`:
+- `dots [--dry|--dry-run] [-y|--yes] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — daily sync: `git pull --autostash` → reconcile links → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → changed files summary + push prompt (`[y/N]`, skipped with `-y`). Never installs. Repos without remote skip pull/push cleanly.
+- `dots init [url] [--profile <p>]... [--no-install] [-y|--yes] [--on-conflict prompt|abort|adopt|restore]` — set up this machine once:
   1. Machine config already exists → error (edit it instead).
   2. `url` → clone into repo dir (absent or empty).
   3. Repo dir absent → greenfield: `git init -b main`, `base/`, `dots.toml`, `README.md`.
   4. Repo dir without `dots.toml` → write inferred `dots.toml` (one profile per top-level dir) and stop for review.
-  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY, empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
-- `dots config` — print config path, content, available profiles. `dots config edit` — open in `$VISUAL`/`$EDITOR`/`vi`, then validate.
-- `dots add <path> --module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
+  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
+- `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
+- `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
+- `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
+- `dots add <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add-setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots unlink [--dry|--dry-run] [--copy]` — remove all dots-managed symlinks and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead (configs keep working without any tool, e.g. before switching tools).
+- `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
+- `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
@@ -61,7 +62,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V4: Byte-identical regular files at target path are always silently healed to symlinks (even non-interactively) via atomic temp-symlink + `rename` in target dir.
 - V5: Diverging regular files show native unified diff (`similar`, colored on TTY, binary-safe); `[a]dopt` atomically updates repo file then atomically replaces target with symlink; `[r]estore` backs up target to `~/.local/state/dots/backups/<ts>/<rel>` before atomic symlink replacement; `[s]kip` leaves target untouched and excludes it from `managed_links`. Uppercase `A`/`R`/`S` apply adopt/restore/skip to all remaining conflicts.
 - V6: Ownership check resolves symlink targets lexically (handling dangling links and macOS `/var` → `/private/var` canonicalization) so `dots` detects and normalizes existing relative Stow symlinks into `<repo>` and never deletes foreign symlinks or non-owned regular files during unlink.
-- V7: Unlinking (module deactivation, profile switch, deleted repo file, `dots unlink`) removes stale owned symlinks tracked in `state.toml` (plus files of every inactive module referenced by any profile on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`.
+- V7: Unlinking (module deactivation, profile switch, deleted repo file) removes stale owned symlinks tracked in `state.toml` (plus files of every inactive module referenced by any profile on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`. `dots unlink` only touches links tracked in `state.toml` (never links dots did not create).
 - V8: Ignore matching skips files/dirs matching either full relative path or any path component from built-in (`.git`, `.gitkeep`, `.DS_Store`) or manifest `ignore` globs without descending into ignored directories.
 - V9: `config.toml` and `state.toml` writes are atomic (temp file in same dir + `rename`); dots writes `config.toml` only during `init`.
 - V10: `dots install` deduplicates packages in profile order; skips missing managers with a note; `brew` + `cask:` → `brew bundle --file=-` (casks macOS-only); `apt-get update` precedes apt installs; failed `pacman`/`apt`/`mise` batch → retry per package, report each failure; a failed step never stops later steps, overall exit ≠ 0.
@@ -71,7 +72,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V14: `Manifest::load` rejects before any action: profile `installs` entry without `[installs.<name>]`, `[installs.<name>]` with a dir of the same name, reserved/invalid names, unknown `os`, unknown keys, bad globs. A missing module folder is only a link warning (git drops empty dirs).
 - V15: Only `dots init` evaluates `when`. Every other command uses `config.toml` profiles verbatim; unknown profile → error listing available profiles; missing config → error pointing to `dots init`.
 - V16: Setup script protocol: `check` passes → skip (`ok`); else `apply`; with `check`, `check` must pass after `apply` (`applied`) or the script is `failed`; no `apply` → `failed`. Scripts run after all packages, in profile order. `--dry` executes nothing (not even `check`).
-- V17: `installs = false` → `init` and `sync --install` skip packages + setup scripts; explicit `dots install` still runs, with a notice.
+- V17: `installs = false` → `init` skips packages + setup scripts; explicit `dots install` still runs, with a notice. `dots` (sync) never installs.
 - V18: `dots unlink --copy` replaces every owned link atomically (temp copy in target dir + `rename`) with the repo file's bytes and mode; repo files untouched; dangling owned links are removed; foreign entries untouched (V6).
 
 ## §T
@@ -96,6 +97,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
 | T18 | x | `dots unlink --copy` (materialize links as regular files) | I.cli, V1, V6, V18 |
 | T19 | x | `~/.files` (stow world, branch `main`): `scripts/unstow.sh [--dry] [--copy]`, tool-agnostic (any link into the repo) | V6, V18 |
+| T20 | x | CLI cleanup: drop `sync` subcommand + `--install`, `dots config` opens editor, `status -v`, `unlink` only tracked links | I.cli, V1, V7, V17 |
 
 ## §B
 | id | date | cause | fix |

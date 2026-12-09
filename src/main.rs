@@ -23,7 +23,8 @@ use crate::util::Os;
 #[command(
     name = "dots",
     version,
-    about = "Dotfiles via file-level symlinks, profiles, installs, and 1-command git sync"
+    about = "Dotfiles via file-level symlinks, profiles, installs, and 1-command git sync",
+    after_help = "Without a command, `dots` syncs: pull, link, commit, ask to push."
 )]
 struct Cli {
     /// Dotfiles repo (default: `repo` from the machine config)
@@ -39,23 +40,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Pull, reconcile links, optionally install, commit, and push (default)
-    Sync(SyncArgs),
-    /// Reconcile symlinks only (no git)
-    Link {
-        #[command(flatten)]
-        dry: Dry,
-        #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
-        on_conflict: ConflictArg,
-    },
-    /// Install packages and run setup scripts of this machine's profiles
-    Install {
-        #[command(flatten)]
-        dry: Dry,
-    },
-    /// Read-only overview of config, profiles, links, and git
-    Status,
-    /// Set up this machine: clone <url>, adopt an existing repo, or start fresh
+    /// Set up this machine once: clone <url>, adopt an existing repo, or start fresh
     Init {
         url: Option<String>,
         /// Profile for this machine (repeatable; default: suggested by `when`)
@@ -67,13 +52,28 @@ enum Cmd {
         /// Accept suggestions without asking
         #[arg(short = 'y', long)]
         yes: bool,
+        /// What to do with files that differ from the repo
         #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
         on_conflict: ConflictArg,
     },
-    /// Show the machine config (`dots config edit` opens it in $EDITOR)
-    Config {
-        #[command(subcommand)]
-        action: Option<ConfigCmd>,
+    /// Install packages and run setup scripts of this machine's profiles
+    Install {
+        #[command(flatten)]
+        dry: Dry,
+    },
+    /// Reconcile symlinks only (no git, no commit)
+    Link {
+        #[command(flatten)]
+        dry: Dry,
+        /// What to do with files that differ from the repo
+        #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
+        on_conflict: ConflictArg,
+    },
+    /// Overview of this machine: profiles, modules, links, git
+    Status {
+        /// List every pending link change
+        #[arg(short, long)]
+        verbose: bool,
     },
     /// Move a file/dir under $HOME into a module and link it back
     Add {
@@ -86,7 +86,7 @@ enum Cmd {
     },
     /// Create setup/<name>.sh for a module or install
     AddSetup { name: String },
-    /// Remove all dots-managed symlinks
+    /// Remove the links dots created
     Unlink {
         #[command(flatten)]
         dry: Dry,
@@ -94,12 +94,8 @@ enum Cmd {
         #[arg(long)]
         copy: bool,
     },
-}
-
-#[derive(Subcommand)]
-enum ConfigCmd {
-    /// Open the machine config in $VISUAL / $EDITOR, then validate it
-    Edit,
+    /// Edit this machine's config (~/.config/dots/config.toml) in $EDITOR
+    Config,
 }
 
 #[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
@@ -116,12 +112,10 @@ struct SyncArgs {
     /// Push without asking
     #[arg(short = 'y', long)]
     yes: bool,
-    /// Also install packages and run setup scripts
-    #[arg(long)]
-    install: bool,
     /// Commit message
     #[arg(short, long)]
     message: Option<String>,
+    /// What to do with files that differ from the repo
     #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
     on_conflict: ConflictArg,
 }
@@ -182,7 +176,7 @@ impl App {
     fn selection(&self, m: &Manifest) -> Result<Selection> {
         m.select(&self.cfg.profiles).with_context(|| {
             format!(
-                "in {} (edit with `dots config edit`)",
+                "in {} (edit with `dots config`)",
                 util::config_path(&self.home).display()
             )
         })
@@ -275,15 +269,6 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
         },
     )?;
 
-    if a.install {
-        heading("install");
-        if app.cfg.installs {
-            app.install(&m, &sel, dry)?;
-        } else {
-            note("installs = false on this machine; skipping (`dots install` runs anyway)");
-        }
-    }
-
     if !is_repo {
         return Ok(());
     }
@@ -345,7 +330,7 @@ fn list(v: &[String]) -> String {
     }
 }
 
-fn cmd_status(app: &App) -> Result<()> {
+fn cmd_status(app: &App, verbose: bool) -> Result<()> {
     let row = |k: &str, v: &str| println!("{} {v}", util::bold(&format!("{k:<9}")));
     row(
         "config:",
@@ -376,8 +361,17 @@ fn cmd_status(app: &App) -> Result<()> {
     let st = state::State::load(&app.home)?;
     let l = Linker::new(&app.home, &app.repo, &m, &sel.modules);
     let plan = l.plan(&st)?;
-    row("links:", &plan.counts().to_string());
-    l.report(&plan, true, &mut io::stdout())?;
+    let counts = plan.counts();
+    row("links:", &counts.to_string());
+    l.report(&plan, verbose, &mut io::stdout())?;
+    let pending =
+        plan.items.iter().any(|i| i.action != linker::Action::Ok) || !plan.unlinks.is_empty();
+    if pending && !verbose {
+        println!(
+            "{}",
+            util::dim("          `dots status -v` lists each change; `dots link` applies them")
+        );
+    }
 
     let git = Git::new(&app.repo);
     if git.is_repo() {
@@ -406,7 +400,7 @@ fn cmd_init(
     let cfg_path = util::config_path(&home);
     if cfg_path.exists() {
         bail!(
-            "this machine is already set up ({}); change it with `dots config edit`",
+            "this machine is already set up ({}); change it with `dots config`",
             cfg_path.display()
         );
     }
@@ -515,13 +509,13 @@ fn validate_config(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn cmd_config(action: Option<ConfigCmd>) -> Result<()> {
+fn cmd_config() -> Result<()> {
     let home = util::home()?;
     let path = util::config_path(&home);
     if !path.exists() {
         return Err(no_config(&home));
     }
-    if let Some(ConfigCmd::Edit) = action {
+    if util::stdin_is_tty() && util::stdout_is_tty() {
         let editor = std::env::var("VISUAL")
             .or_else(|_| std::env::var("EDITOR"))
             .unwrap_or_else(|_| "vi".into());
@@ -535,9 +529,10 @@ fn cmd_config(action: Option<ConfigCmd>) -> Result<()> {
         if !st.success() {
             bail!("{editor} exited with {st}");
         }
+    } else {
+        println!("{}", util::dim(&format!("# {}", path.display())));
+        print!("{}", fs::read_to_string(&path)?);
     }
-    println!("{}", util::dim(&format!("# {}", path.display())));
-    print!("{}", fs::read_to_string(&path)?);
     let app = App::load(None)?;
     if let Ok(m) = app.manifest() {
         let names = m.profile_names();
@@ -602,7 +597,7 @@ fn run() -> Result<()> {
     // Top-level flags are the implicit `sync`; `--dir` stays global.
     if cli.cmd.is_some() && cli.sync != SyncArgs::default() {
         bail!(
-            "-y/-m/--dry/--install/--on-conflict before a subcommand only apply to sync; put them after the subcommand"
+            "-y/-m/--dry/--on-conflict belong to `dots` (sync) itself; put them after the subcommand"
         );
     }
     let dir = cli.dir.as_deref();
@@ -621,9 +616,8 @@ fn run() -> Result<()> {
             yes,
             on_conflict.into(),
         ),
-        Some(Cmd::Config { action }) => cmd_config(action),
+        Some(Cmd::Config) => cmd_config(),
         None => cmd_sync(&App::load(dir)?, &cli.sync),
-        Some(Cmd::Sync(a)) => cmd_sync(&App::load(dir)?, &a),
         Some(Cmd::Link { dry, on_conflict }) => {
             let app = App::load(dir)?;
             let m = app.manifest()?;
@@ -639,7 +633,7 @@ fn run() -> Result<()> {
             .map(|_| ())
         }
         Some(Cmd::Install { dry }) => cmd_install(&App::load(dir)?, dry.dry),
-        Some(Cmd::Status) => cmd_status(&App::load(dir)?),
+        Some(Cmd::Status { verbose }) => cmd_status(&App::load(dir)?, verbose),
         Some(Cmd::Add {
             path,
             module,

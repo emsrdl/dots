@@ -52,24 +52,24 @@ apply() { chsh -s "$(command -v fish)"; }
 
 `check` passes → nothing to do. Otherwise `apply` runs, and `check` must pass afterwards.
 
-`when` is only used by `dots init` to suggest profiles; afterwards the machine config decides. Edit it with `dots config edit`.
+`when` is only used by `dots init` to suggest profiles; afterwards the machine config decides. Edit it with `dots config`.
 
 ## Usage
 
-```bash
-dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
-dots init --no-install                      # e.g. work machine: link + sync only
-dots init                                   # start fresh in ~/.files
+One command per intent; flags only change how. To do two things, run two commands (`dots && dots install`).
 
-dots                    # pull, link, commit, ask to push (-y: push, --dry: preview)
-dots --install          # same, plus packages and setup scripts
-dots install            # packages and setup scripts only
-dots link               # symlinks only
-dots status             # overview
-dots config [edit]      # machine config
+```bash
+dots init git@github.com:you/dotfiles.git   # once per machine: clone, pick profiles, link, install
+dots init --no-install                      # e.g. work machine: link + sync only
+
+dots                    # daily: pull, link, commit, ask to push (-y: push, --dry: preview)
+dots install            # packages + setup scripts (after package changes)
+dots link               # links only, no git
+dots status [-v]        # what is active, what would change
 dots add ~/.config/fish -m base
 dots add-setup mac      # create setup/mac.sh
-dots unlink [--copy]    # remove managed symlinks (--copy: leave real files)
+dots unlink [--copy]    # remove the links dots created (--copy: leave real files)
+dots config             # edit this machine's config
 ```
 
 Conflicts: identical files are healed silently; diverging files show a diff and ask `[a]dopt` / `[r]estore` (backup first) / `[s]kip` / `[q]uit` before anything changes.

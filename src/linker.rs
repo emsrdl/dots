@@ -533,19 +533,12 @@ impl<'a> Linker<'a> {
 
     // ------------------------------------------------------------ unlink
 
-    /// Remove every owned link (tracked, or — with empty state — any repo file's
-    /// link), prune empty parents, clear state. With `copy`, each link becomes a
-    /// regular copy of its repo file instead (V18). Never touches foreign entries (V6).
+    /// Remove the links dots created (tracked in state), prune empty parents,
+    /// clear state. With `copy`, each link becomes a regular copy of its repo
+    /// file instead (V18). Never touches anything dots did not link (V6, V7).
     pub fn unlink_all(&self, dry: bool, copy: bool, out: &mut dyn Write) -> Result<usize> {
         let mut state = State::load(self.home)?;
-        let mut cands = state.managed_links.clone();
-        if cands.is_empty() {
-            for name in self.manifest.all_modules() {
-                if let Some(files) = self.module_files(name)? {
-                    cands.extend(files);
-                }
-            }
-        }
+        let cands = state.managed_links.clone();
         let mut n = 0;
         for rel in &cands {
             let target = self.home.join(rel);
