@@ -1,5 +1,7 @@
 // Modules are wired into the CLI in T7; until then most helpers are unused.
 #[allow(dead_code)]
+mod install;
+#[allow(dead_code)]
 mod linker;
 #[allow(dead_code)]
 mod manifest;
