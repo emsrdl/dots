@@ -31,12 +31,30 @@ jobs:
             echo "::error::secret RELEASE_PLEASE_TOKEN is missing (fine-grained token for emsrdl/dots: Contents + Pull requests read/write)"
             exit 1
           fi
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+      # Releases are drafts until their binaries are attached, so a fresh release has no
+      # tag yet. release-please finds releases by tag; if it planned the next release PR
+      # in the same run it would re-count already released commits (§B.7). So: create
+      # the release, tag it right away, and only then plan the next release PR.
+      - uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         id: rp
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-pull-request: true
+      - name: Tag the release commit
+        if: steps.rp.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+          SHA: ${{ steps.rp.outputs.sha }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${SHA}" --silent
+      - uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
 
   build:
     name: Build (${{ matrix.target }})
@@ -63,7 +81,7 @@ jobs:
     env:
       TAG: ${{ needs.release-please.outputs.tag }}
     steps:
-      # The release is still a draft, so its tag doesn't exist yet: build the commit.
+      # Build the exact release commit.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ needs.release-please.outputs.sha }}
