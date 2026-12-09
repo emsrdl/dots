@@ -11,6 +11,8 @@ use toml::Value;
 use crate::util::Os;
 
 pub const MANIFEST: &str = "dots.toml";
+pub const GUIDE: &str = "DOTS.md";
+pub const GUIDE_TEXT: &str = include_str!("assets/DOTS.md");
 pub const SETUP_DIR: &str = "setup";
 const BUILTIN_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store"];
 
@@ -315,6 +317,61 @@ impl Manifest {
     }
 }
 
+/// `dots.toml` text with `module` appended to `profile`'s modules, or to a new
+/// profile named after the module. Comments and layout are kept.
+pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<String> {
+    use toml_edit::{Array, DocumentMut, Item, Table, value};
+    let m = Manifest::parse(src)?;
+    if !valid_name(module) || module == SETUP_DIR {
+        bail!("invalid module name `{module}` (use letters, digits, `-`, `_`; not `{SETUP_DIR}`)");
+    }
+    if m.installs.contains_key(module) {
+        bail!("`{module}` is already an install");
+    }
+    let mut doc: DocumentMut = src.parse()?;
+    let profiles = doc
+        .entry("profiles")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })
+        .as_table_like_mut()
+        .context("`profiles` must be a table")?;
+    match profile {
+        Some(p) => {
+            let t = profiles
+                .get_mut(p)
+                .and_then(Item::as_table_like_mut)
+                .with_context(|| {
+                    format!("unknown profile `{p}`; available: {}", m.profile_names())
+                })?;
+            if t.get("modules").is_none() {
+                t.insert("modules", value(Array::new()));
+            }
+            let arr = t
+                .get_mut("modules")
+                .and_then(Item::as_array_mut)
+                .context("`modules` must be a list")?;
+            if arr.iter().any(|v| v.as_str() == Some(module)) {
+                bail!("profile `{p}` already has module `{module}`");
+            }
+            arr.push(module);
+        }
+        None => {
+            if profiles.contains_key(module) {
+                bail!("profile `{module}` already exists; use --profile {module}");
+            }
+            let mut t = Table::new();
+            t.insert("modules", value(Array::from_iter([module])));
+            profiles.insert(module, Item::Table(t));
+        }
+    }
+    let out = doc.to_string();
+    Manifest::parse(&out).context("edited dots.toml would be invalid")?;
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- ignore (V8)
 
 /// A relative path is ignored if a glob matches the whole path or any single
@@ -393,14 +450,10 @@ pub fn infer_manifest(repo: &Path) -> Result<(String, Vec<String>)> {
 
 pub fn starter_readme() -> String {
     "# dotfiles\n\n\
-     Managed with [dots](https://github.com/emsrdl/dots).\n\n\
-     - Each folder is a module mirroring `$HOME` (`base/.config/fish/config.fish` → `~/.config/fish/config.fish`).\n\
-     - `dots.toml` defines profiles (which modules/installs a machine gets) and packages.\n\
-     - `setup/<name>.sh` holds optional setup scripts (`apply`, optional `check`).\n\n\
+     Managed with [dots](https://github.com/emsrdl/dots); see [DOTS.md](DOTS.md).\n\n\
      ```bash\n\
      dots init <this-repo-url>   # new machine\n\
      dots                        # daily: pull, link, commit, push\n\
-     dots add ~/.gitconfig -m base\n\
      ```\n"
         .to_string()
 }
@@ -538,6 +591,48 @@ pacman = ["ghostty"]
         assert!(ig.is_ignored(Path::new(".cache/x/cache")));
         assert!(!ig.is_ignored(Path::new(".config/nvim/lazy-lock.json")));
         assert!(!ig.is_ignored(Path::new(".config/fish/config.fish")));
+    }
+
+    #[test]
+    fn add_module_keeps_comments_and_validates() {
+        let src = "# my dotfiles\n[profiles.mac]\nwhen = { os = \"macos\" }\nmodules = [\"mac\"] # mine\n\n[modules.mac]\nbrew = [\"git\"]\n\n[installs.tools]\n";
+        let out = add_module_to(src, "work", Some("mac")).unwrap();
+        assert!(out.starts_with("# my dotfiles\n"), "{out}");
+        assert!(
+            out.contains("modules = [\"mac\", \"work\"] # mine"),
+            "{out}"
+        );
+        let m = Manifest::parse(&out).unwrap();
+        assert_eq!(m.profiles["mac"].modules, vec!["mac", "work"]);
+
+        let out = add_module_to(src, "work", None).unwrap();
+        let m = Manifest::parse(&out).unwrap();
+        assert_eq!(m.profiles["work"].modules, vec!["work"]);
+        assert_eq!(m.profiles["work"].when, None);
+        assert!(out.contains("[profiles.work]"), "{out}");
+
+        let out = add_module_to("[profiles.p]\nwhen = \"always\"\n", "x", Some("p")).unwrap();
+        assert_eq!(
+            Manifest::parse(&out).unwrap().profiles["p"].modules,
+            vec!["x"]
+        );
+        let out = add_module_to("", "x", None).unwrap();
+        assert_eq!(
+            Manifest::parse(&out).unwrap().profiles["x"].modules,
+            vec!["x"]
+        );
+
+        for (name, prof, needle) in [
+            ("mac", Some("mac"), "already has module"),
+            ("work", Some("nope"), "unknown profile `nope`"),
+            ("mac", None, "profile `mac` already exists"),
+            ("tools", None, "already an install"),
+            ("setup", None, "invalid module name"),
+            ("a b", None, "invalid module name"),
+        ] {
+            let e = add_module_to(src, name, prof).unwrap_err().to_string();
+            assert!(e.contains(needle), "{name}: {e}");
+        }
     }
 
     #[test]

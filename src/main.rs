@@ -75,17 +75,11 @@ enum Cmd {
         #[arg(short, long)]
         verbose: bool,
     },
-    /// Move a file/dir under $HOME into a module and link it back
+    /// Add a config, setup script, or module to the repo
     Add {
-        path: PathBuf,
-        #[arg(short, long)]
-        module: String,
-        /// Skip the large/secret-file confirmation
-        #[arg(long)]
-        force: bool,
+        #[command(subcommand)]
+        what: AddCmd,
     },
-    /// Create setup/<name>.sh for a module or install
-    AddSetup { name: String },
     /// Remove the links dots created
     Unlink {
         #[command(flatten)]
@@ -96,6 +90,27 @@ enum Cmd {
     },
     /// Edit this machine's config (~/.config/dots/config.toml) in $EDITOR
     Config,
+}
+
+#[derive(Subcommand)]
+enum AddCmd {
+    /// Move a file/dir from $HOME into a module and link it back
+    Config {
+        path: PathBuf,
+        #[arg(short, long)]
+        module: String,
+        /// Skip the large/secret-file confirmation
+        #[arg(long)]
+        force: bool,
+    },
+    /// Create setup/<name>.sh for a module or install
+    Setup { name: String },
+    /// Create a module folder and add it to a profile (default: a new profile of the same name)
+    Module {
+        name: String,
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
@@ -428,8 +443,20 @@ fn cmd_init(
         bail!("{} exists and is not a directory", repo.display());
     }
 
+    let guide = repo.join(manifest::GUIDE);
+    if !guide.exists() {
+        fs::write(&guide, manifest::GUIDE_TEXT)?;
+        println!("added {} (how to use dots)", guide.display());
+    }
+
     if !repo.join(MANIFEST).exists() {
         let (src, names) = manifest::infer_manifest(&repo)?;
+        if names.is_empty() {
+            bail!(
+                "no module folders in {0}. dots links folders that mirror $HOME, e.g. base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `git -C {0} mv .zshrc .config base/`), then run `dots init` again",
+                repo.display()
+            );
+        }
         state::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
         println!(
             "wrote {} with one profile per folder: {}",
@@ -543,7 +570,7 @@ fn cmd_config() -> Result<()> {
     Ok(())
 }
 
-fn cmd_add(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
+fn cmd_add_config(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
     let stdin = io::stdin();
@@ -592,6 +619,37 @@ fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
+    let path = app.repo.join(MANIFEST);
+    let src = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let out = manifest::add_module_to(&src, name, profile)?;
+    let dir = app.repo.join(name);
+    if dir.exists() && !dir.is_dir() {
+        bail!("{} exists and is not a folder", dir.display());
+    }
+    if !dir.exists() {
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(".gitkeep"), "")?;
+        println!("created {name}/");
+    }
+    state::write_atomic(&path, out.as_bytes())?;
+    let p = profile.unwrap_or(name);
+    match profile {
+        Some(_) => println!("added module `{name}` to profile `{p}`"),
+        None => println!("created profile `{p}` with module `{name}`"),
+    }
+    if app.cfg.profiles.iter().any(|x| x == p) {
+        println!(
+            "active on this machine; put files in {name}/ or use `dots add config <path> -m {name}`"
+        );
+    } else {
+        note(&format!(
+            "profile `{p}` is not used on this machine; add it to `profiles` with `dots config`"
+        ));
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     // Top-level flags are the implicit `sync`; `--dir` stays global.
@@ -634,12 +692,18 @@ fn run() -> Result<()> {
         }
         Some(Cmd::Install { dry }) => cmd_install(&App::load(dir)?, dry.dry),
         Some(Cmd::Status { verbose }) => cmd_status(&App::load(dir)?, verbose),
-        Some(Cmd::Add {
-            path,
-            module,
-            force,
-        }) => cmd_add(&App::load(dir)?, &path, &module, force),
-        Some(Cmd::AddSetup { name }) => cmd_add_setup(&App::load(dir)?, &name),
+        Some(Cmd::Add { what }) => {
+            let app = App::load(dir)?;
+            match what {
+                AddCmd::Config {
+                    path,
+                    module,
+                    force,
+                } => cmd_add_config(&app, &path, &module, force),
+                AddCmd::Setup { name } => cmd_add_setup(&app, &name),
+                AddCmd::Module { name, profile } => cmd_add_module(&app, &name, profile.as_deref()),
+            }
+        }
         Some(Cmd::Unlink { dry, copy }) => {
             let app = App::load(dir)?;
             let m = app.manifest()?;

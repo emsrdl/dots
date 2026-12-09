@@ -551,11 +551,11 @@ fn v17_installs_false_init_and_sync_never_install() {
 #[test]
 fn add_setup_creates_working_template() {
     let e = Env::with_repo(SCRIPTED, &["base"]);
-    let out = e.fail(&["add-setup", "nope"]);
+    let out = e.fail(&["add", "setup", "nope"]);
     assert!(out.contains("known: base"), "{out}");
-    e.ok(&["add-setup", "base"]);
+    e.ok(&["add", "setup", "base"]);
     assert!(e.repo.join("setup/base.sh").is_file());
-    e.fail(&["add-setup", "base"]);
+    e.fail(&["add", "setup", "base"]);
     let out = e.ok(&["install"]);
     assert!(out.contains("applied"), "{out}");
 }
@@ -598,32 +598,32 @@ fn v11_add_refusals_and_happy_path() {
     );
     put(&e.root.join("outside"), "o");
     let outside = e.root.join("outside");
-    e.fail(&["add", outside.to_str().unwrap(), "-m", "base"]);
+    e.fail(&["add", "config", outside.to_str().unwrap(), "-m", "base"]);
 
     symlink("/etc/hosts", e.home.join(".ext")).unwrap();
-    e.fail(&["add", "~/.ext", "-m", "base"]);
+    e.fail(&["add", "config", "~/.ext", "-m", "base"]);
 
     put(&e.home.join(".ssh/id_ed25519"), "KEY");
     let before = snapshot(&e.root);
-    let out = e.fail(&["add", ".ssh/id_ed25519", "-m", "base"]);
+    let out = e.fail(&["add", "config", ".ssh/id_ed25519", "-m", "base"]);
     assert!(out.contains("--force"), "{out}");
     assert_eq!(snapshot(&e.root), before);
 
     put(&e.home.join(".config/fish/config.fish"), "fish");
-    let out = e.fail(&["add", ".config/fish", "--module", "work"]);
+    let out = e.fail(&["add", "config", ".config/fish", "--module", "work"]);
     assert!(out.contains("not active"), "{out}");
-    e.ok(&["add", ".config/fish", "--module", "shell"]);
+    e.ok(&["add", "config", ".config/fish", "--module", "shell"]);
     assert!(is_link(&e.home.join(".config/fish/config.fish")));
     assert_eq!(
         fs::read_to_string(e.repo.join("shell/.config/fish/config.fish")).unwrap(),
         "fish"
     );
-    let out = e.fail(&["add", ".config/fish/config.fish", "-m", "shell"]);
+    let out = e.fail(&["add", "config", ".config/fish/config.fish", "-m", "shell"]);
     assert!(out.contains("already managed"), "{out}");
 
     put(&e.home.join(".gitconfig"), "home");
     put(&e.repo.join("base/.gitconfig"), "repo");
-    let out = e.fail(&["add", ".gitconfig", "-m", "base"]);
+    let out = e.fail(&["add", "config", ".gitconfig", "-m", "base"]);
     assert!(out.contains("already present"), "{out}");
 }
 
@@ -666,6 +666,60 @@ fn v18_unlink_copy_materializes_files() {
         "{out}"
     );
     assert!(is_link(&conf));
+}
+
+#[test]
+fn add_module_creates_folder_and_extends_profile() {
+    let e = Env::with_repo(
+        "# keep me\n[profiles.full]\nmodules = [\"base\"]\n",
+        &["base"],
+    );
+    let out = e.ok(&["add", "module", "work", "--profile", "full"]);
+    assert!(out.contains("active on this machine"), "{out}");
+    assert!(e.repo.join("work/.gitkeep").is_file());
+    let m = e.manifest();
+    assert!(
+        m.starts_with("# keep me\n") && m.contains("modules = [\"base\", \"work\"]"),
+        "{m}"
+    );
+    put(&e.home.join(".workrc"), "w");
+    e.ok(&["add", "config", ".workrc", "-m", "work"]);
+    assert!(is_link(&e.home.join(".workrc")));
+
+    let out = e.ok(&["add", "module", "extra"]);
+    assert!(out.contains("not used on this machine"), "{out}");
+    assert!(e.manifest().contains("[profiles.extra]"));
+
+    let before = snapshot(&e.root);
+    let out = e.fail(&["add", "module", "work", "--profile", "full"]);
+    assert!(out.contains("already has module"), "{out}");
+    let out = e.fail(&["add", "module", "x", "--profile", "nope"]);
+    assert!(out.contains("unknown profile `nope`"), "{out}");
+    assert_eq!(snapshot(&e.root), before);
+}
+
+#[test]
+fn init_adds_guide_once_and_explains_flat_repos() {
+    let e = Env::new();
+    e.ok(&["init"]);
+    let guide = fs::read_to_string(e.repo.join("DOTS.md")).unwrap();
+    assert!(guide.contains("dots add config"), "{guide}");
+
+    let e = Env::new();
+    put(&e.repo.join("DOTS.md"), "mine");
+    put(&e.repo.join("dots.toml"), SCRIPTED);
+    e.ok(&["init", "--profile", "full", "--no-install"]);
+    assert_eq!(fs::read_to_string(e.repo.join("DOTS.md")).unwrap(), "mine");
+
+    let e = Env::new();
+    put(&e.repo.join(".zshrc"), "z");
+    put(&e.repo.join(".config/fish/config.fish"), "f");
+    let out = e.fail(&["init"]);
+    assert!(
+        out.contains("no module folders") && out.contains("git -C"),
+        "{out}"
+    );
+    assert!(!e.repo.join("dots.toml").exists() && !e.config_path().exists());
 }
 
 // ------------------------------------------------------------------ init + sync

@@ -4,7 +4,7 @@
 Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
-- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `globset`, `similar`, `anyhow`; `tempfile` dev-only).
+- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `toml_edit` (already pulled in by `toml`), `globset`, `similar`, `anyhow`; `tempfile` dev-only).
 - Targets: macOS (`arm64`), Linux (`x86_64`, `arm64`).
 - Git operations via system `git` binary (`std::process::Command`), never `libgit2`/`git2` (preserves SSH agent, `gh` credential helper, `--autostash`, clean cross-compile).
 - Default dotfiles repo dir: `~/.files` (overridable via `--dir` or machine config).
@@ -45,13 +45,15 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
   1. Machine config already exists → error (edit it instead).
   2. `url` → clone into repo dir (absent or empty).
   3. Repo dir absent → greenfield: `git init -b main`, `base/`, `dots.toml`, `README.md`.
-  4. Repo dir without `dots.toml` → write inferred `dots.toml` (one profile per top-level dir) and stop for review.
+  Every mode adds `DOTS.md` (usage guide) to the repo if missing; never overwrites it.
+  4. Repo dir without `dots.toml` → write inferred `dots.toml` (one profile per top-level dir) and stop for review; no module folders → error explaining the layout (`git mv .zshrc .config base/`), nothing written.
   5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
 - `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
 - `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
-- `dots add <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
-- `dots add-setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
+- `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
+- `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
+- `dots add module <name> [--profile <p>]` — create `<repo>/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`). `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 
@@ -98,6 +100,9 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T18 | x | `dots unlink --copy` (materialize links as regular files) | I.cli, V1, V6, V18 |
 | T19 | x | `~/.files` (stow world, branch `main`): `scripts/unstow.sh [--dry] [--copy]`, tool-agnostic (any link into the repo) | V6, V18 |
 | T20 | x | CLI cleanup: drop `sync` subcommand + `--install`, `dots config` opens editor, `status -v`, `unlink` only tracked links | I.cli, V1, V7, V17 |
+| T21 | x | `dots add config` / `setup` / `module` sub-commands; `add module` edits `dots.toml` via `toml_edit` | I.cli, I.manifest, V9, V11, V14 |
+| T22 | x | `init`: write `DOTS.md` if missing; no-module-folders hint | I.cli |
+| T23 | x | Full README (concepts, commands, format, fresh/stow/other-layout starts) + `DOTS.md` text | I.cli |
 
 ## §B
 | id | date | cause | fix |

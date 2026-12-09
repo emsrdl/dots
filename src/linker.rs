@@ -579,7 +579,7 @@ impl<'a> Linker<'a> {
     pub fn add(&self, path: &Path, module: &str, force: bool, io: &mut Io) -> Result<()> {
         if !self.active.iter().any(|a| a == module) {
             bail!(
-                "module `{module}` is not active on this machine (active: {}); add it to a profile in dots.toml first",
+                "module `{module}` is not active on this machine (active: {}); add it with `dots add module {module} --profile <profile>`",
                 if self.active.is_empty() {
                     "none".to_string()
                 } else {
