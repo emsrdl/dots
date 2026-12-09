@@ -437,7 +437,7 @@ impl<'a> Linker<'a> {
                 Action::Conflict => match choices.get(&it.rel).copied().unwrap_or(Choice::Skip) {
                     Choice::Adopt => {
                         let bytes = fs::read(&target)?;
-                        state::write_atomic(&it.src, &bytes)?;
+                        util::write_atomic(&it.src, &bytes)?;
                         symlink_atomic(&it.src, &target)?;
                         writeln!(
                             out,

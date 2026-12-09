@@ -190,6 +190,20 @@ if [ "$has_check" = 1 ]; then
 fi
 exit 0"#;
 
+/// Starting point for `dots add setup <name>`; follows the same protocol.
+pub const SETUP_TEMPLATE: &str = r#"#!/usr/bin/env bash
+# Run by `dots install`. Optional check(): exit 0 when already set up (apply is
+# then skipped); after apply, check must pass.
+
+apply() {
+  :
+}
+
+# check() {
+#   true
+# }
+"#;
+
 fn setup_step(script: &Path, repo: &Path, os: Os) -> Step {
     let mut s = Step::new(
         "bash",

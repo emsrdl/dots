@@ -102,6 +102,11 @@ impl Git {
         self.dir.join(".git").exists() && self.ok(&["rev-parse", "--git-dir"])
     }
 
+    /// `git mv <from> <to>` (paths relative to the repo).
+    pub fn mv(&self, from: &str, to: &str) -> Result<()> {
+        self.read(&["mv", from, to]).map(|_| ())
+    }
+
     pub fn init(&self) -> Result<()> {
         self.read(&["init", "-b", "main"]).map(|_| ())
     }

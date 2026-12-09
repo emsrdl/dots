@@ -28,8 +28,6 @@ cargo install --git https://github.com/emsrdl/dots
 | Machine config | `~/.config/dots/config.toml` | Which profiles this machine uses and whether it installs; not in the repo |
 | State | `~/.local/state/dots/` | Links dots created, backups; managed by dots |
 
-dots keeps a `DOTS.md` usage guide in your repo matching the installed dots version, so the repo explains itself. It is marked as generated on its first line; delete that line to make the file your own and dots will leave it alone.
-
 ## Getting started
 
 ### Existing dots repo, new machine
@@ -45,7 +43,7 @@ Non-interactive: `dots init <url> --profile base --profile mac -y [--no-install]
 ### Start from scratch
 
 ```bash
-dots init                                  # creates ~/.files: git, modules/base/, dots.toml, README.md, DOTS.md
+dots init                                  # creates ~/.files: git, modules/base/, dots.toml, README.md
 dots add config ~/.config/fish -m base     # move a config into the repo and link it back
 git -C ~/.files remote add origin git@github.com:you/dotfiles.git
 dots -y                                    # commit and push (sets the upstream)
