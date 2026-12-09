@@ -15,7 +15,7 @@ Architecture, invariants, and tasks: [SPEC.md](./SPEC.md).
 brew install emsrdl/tap/dots        # macOS and Linux (Homebrew)
 ```
 
-Or download a binary for macOS (Apple silicon, Intel) or Linux (`x86_64`, `aarch64`) from [Releases](https://github.com/emsrdl/dots/releases), or build from source: `cargo install --git https://github.com/emsrdl/dots`.
+Or download a binary for macOS (Apple silicon, Intel) or Linux (`x86_64`, `aarch64`) from [Releases](https://github.com/emsrdl/dots/releases), or build from source: `cargo install --git https://github.com/emsrdl/dots`. Every release binary has a build provenance attestation: `gh attestation verify dots-*.tar.gz --repo emsrdl/dots`.
 
 ## Concepts
 

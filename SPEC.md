@@ -115,6 +115,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T29 | x | Release pipeline: release-please (Conventional Commits → release PR → tag + GitHub release), 4 targets attached, Homebrew formula pushed to `emsrdl/homebrew-tap` (`.github/scripts/formula.sh`, rendered in CI), PR title check | I.cli |
 | T30 | . | Repo settings (owner): `HOMEBREW_TAP_TOKEN` secret (fine-grained, `emsrdl/homebrew-tap` contents read/write); squash commit title = PR title; `protect-main` requires PR + `Check (ubuntu-latest)`, `Check (macos-latest)`, `Conventional PR title`; required `RELEASE_PLEASE_TOKEN` (fine-grained, `emsrdl/dots` contents + pull requests read/write) so release PRs trigger CI; the release workflow fails without it | — |
 | T31 | . | First release `v0.1.0` (merge the first release PR) | — |
+| T32 | x | Workflow hardening: actions pinned to commit SHAs, least-privilege `permissions` per job, no persisted checkout credentials where unneeded, build provenance attestations, Dependabot (actions + cargo, grouped, conventional prefixes) | — |
 
 ## §B
 | id | date | cause | fix |
