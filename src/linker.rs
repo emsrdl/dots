@@ -1,0 +1,1288 @@
+//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `add` (V11) and `unlink`.
+//!
+//! - Plan: read-only classification of every target + stale links + hard errors.
+//! - Decide: collect every conflict decision up front (V3); abort = untouched disk.
+//! - Apply: atomic temp-symlink + `rename` for every link mutation (V4/V5).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io::{BufRead, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use similar::TextDiff;
+
+use crate::manifest::{Ctx, Ignore, MANIFEST, Manifest, Module};
+use crate::state::{self, State};
+use crate::util;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnConflict {
+    #[default]
+    Prompt,
+    Abort,
+    Adopt,
+    Restore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Absolute symlink to the right repo file already.
+    Ok,
+    /// Target missing.
+    Create,
+    /// Owned symlink that is relative (Stow) or points at another repo path.
+    Normalize,
+    /// Byte-identical regular file (app replaced our link via atomic write).
+    Heal,
+    /// Diverging regular file.
+    Conflict,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub rel: PathBuf,
+    pub src: PathBuf,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Adopt,
+    Restore,
+    Skip,
+}
+
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub items: Vec<Item>,
+    /// Owned symlinks no longer desired (rel to `$HOME`).
+    pub unlinks: Vec<PathBuf>,
+    /// State entries that are no longer owned links: drop from state, never touch.
+    pub forget: Vec<PathBuf>,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub ok: usize,
+    pub create: usize,
+    pub normalize: usize,
+    pub heal: usize,
+    pub conflict: usize,
+    pub unlink: usize,
+    pub errors: usize,
+}
+
+impl fmt::Display for Counts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "ok {} · create {} · normalize {} · heal {} · conflicts {} · unlink {} · hard errors {}",
+            self.ok,
+            self.create,
+            self.normalize,
+            self.heal,
+            self.conflict,
+            self.unlink,
+            self.errors
+        )
+    }
+}
+
+impl Plan {
+    pub fn counts(&self) -> Counts {
+        let mut c = Counts {
+            unlink: self.unlinks.len(),
+            errors: self.errors.len(),
+            ..Counts::default()
+        };
+        for it in &self.items {
+            match it.action {
+                Action::Ok => c.ok += 1,
+                Action::Create => c.create += 1,
+                Action::Normalize => c.normalize += 1,
+                Action::Heal => c.heal += 1,
+                Action::Conflict => c.conflict += 1,
+            }
+        }
+        c
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LinkOpts {
+    pub dry: bool,
+    pub on_conflict: OnConflict,
+}
+
+/// Interactive I/O handle: `interactive` = stdin is a TTY.
+pub struct Io<'a> {
+    pub interactive: bool,
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+}
+
+pub struct Linker<'a> {
+    home: &'a Path,
+    repo: &'a Path,
+    manifest: &'a Manifest,
+    repo_c: PathBuf,
+}
+
+fn tilde(rel: &Path) -> String {
+    format!("~/{}", rel.display())
+}
+
+impl<'a> Linker<'a> {
+    pub fn new(home: &'a Path, repo: &'a Path, manifest: &'a Manifest) -> Linker<'a> {
+        Linker {
+            home,
+            repo,
+            manifest,
+            repo_c: util::canonicalize_lossy(repo),
+        }
+    }
+
+    /// V6: a symlink is ours iff it resolves (lexically) inside the repo.
+    fn owned(&self, link: &Path) -> bool {
+        util::resolve_link(link).is_some_and(|d| d.starts_with(&self.repo_c))
+    }
+
+    fn is_owned_link(&self, p: &Path) -> bool {
+        fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) && self.owned(p)
+    }
+
+    /// Files of a module, relative to its root. `None` if the dir is missing.
+    fn module_files(&self, name: &str, m: &Module) -> Result<Option<Vec<PathBuf>>> {
+        let root = self.repo.join(m.dir(name));
+        if !root.is_dir() {
+            return Ok(None);
+        }
+        let ig = Ignore::new(&self.manifest.ignore, &m.ignore)?;
+        let mut out = Vec::new();
+        walk(&root, Path::new(""), &ig, &mut out)?;
+        Ok(Some(out))
+    }
+
+    // ------------------------------------------------------------ plan
+
+    pub fn plan(&self, ctx: &Ctx, state: &State) -> Result<Plan> {
+        let mut plan = Plan::default();
+        let active: BTreeSet<&str> = self.manifest.active(ctx).iter().map(|(n, _)| *n).collect();
+
+        let mut desired: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
+        for (name, m) in &self.manifest.modules {
+            if !active.contains(name.as_str()) {
+                continue;
+            }
+            let Some(files) = self.module_files(name, m)? else {
+                plan.warnings.push(format!(
+                    "module `{name}`: directory `{}` is missing",
+                    m.dir(name)
+                ));
+                continue;
+            };
+            for rel in files {
+                if let Some((other, _)) = desired.get(&rel) {
+                    plan.errors.push(format!(
+                        "{}: provided by both modules `{other}` and `{name}`",
+                        tilde(&rel)
+                    ));
+                    continue;
+                }
+                let src = self.repo.join(m.dir(name)).join(&rel);
+                desired.insert(rel, (name.clone(), src));
+            }
+        }
+
+        for (rel, (_, src)) in &desired {
+            match self.classify(rel, src) {
+                Ok(action) => plan.items.push(Item {
+                    rel: rel.clone(),
+                    src: src.clone(),
+                    action,
+                }),
+                Err(e) => plan.errors.push(e),
+            }
+        }
+
+        // V7: stale = tracked but no longer desired; on first run (empty
+        // state) also consider every inactive module's files.
+        let mut stale: BTreeSet<PathBuf> = state
+            .managed_links
+            .iter()
+            .filter(|r| !desired.contains_key(*r))
+            .cloned()
+            .collect();
+        if state.managed_links.is_empty() {
+            for (name, m) in &self.manifest.modules {
+                if active.contains(name.as_str()) {
+                    continue;
+                }
+                if let Some(files) = self.module_files(name, m)? {
+                    stale.extend(files.into_iter().filter(|r| !desired.contains_key(r)));
+                }
+            }
+        }
+        for rel in stale {
+            if self.is_owned_link(&self.home.join(&rel)) {
+                plan.unlinks.push(rel);
+            } else if state.managed_links.contains(&rel) {
+                plan.forget.push(rel);
+            }
+        }
+        Ok(plan)
+    }
+
+    fn classify(&self, rel: &Path, src: &Path) -> std::result::Result<Action, String> {
+        let show = tilde(rel);
+        let target = self.home.join(rel);
+
+        // Ancestors must be real dirs (or foreign dir symlinks) or missing.
+        let mut cur = self.home.to_path_buf();
+        for c in rel.parent().map(|p| p.components()).into_iter().flatten() {
+            cur.push(c);
+            let at = tilde(cur.strip_prefix(self.home).unwrap_or(&cur));
+            match fs::symlink_metadata(&cur) {
+                Err(e) if e.kind() == ErrorKind::NotFound => break,
+                Err(e) => return Err(format!("{show}: {at}: {e}")),
+                Ok(md) if md.file_type().is_symlink() => {
+                    if self.owned(&cur) {
+                        return Err(format!(
+                            "{show}: ancestor {at} is a folded directory symlink into the repo; remove it and re-run"
+                        ));
+                    }
+                    if !cur.is_dir() {
+                        return Err(format!("{show}: ancestor {at} is not a directory"));
+                    }
+                }
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => return Err(format!("{show}: ancestor {at} is not a directory")),
+            }
+        }
+
+        if util::canonicalize_parent(&target).starts_with(&self.repo_c) {
+            return Err(format!("{show}: target lies inside the repo"));
+        }
+
+        let md = match fs::symlink_metadata(&target) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Action::Create),
+            Err(e) => return Err(format!("{show}: {e}")),
+            Ok(md) => md,
+        };
+        let ft = md.file_type();
+        if ft.is_symlink() {
+            let dest = util::resolve_link(&target);
+            if dest.as_deref() == Some(util::canonicalize_parent(src).as_path()) {
+                let raw = fs::read_link(&target).ok();
+                return Ok(if raw.as_deref() == Some(src) {
+                    Action::Ok
+                } else {
+                    Action::Normalize
+                });
+            }
+            if self.owned(&target) {
+                return Ok(Action::Normalize);
+            }
+            let raw = fs::read_link(&target).unwrap_or_default();
+            return Err(format!("{show}: foreign symlink -> {}", raw.display()));
+        }
+        if ft.is_dir() {
+            return Err(format!("{show}: is a directory, repo has a file"));
+        }
+        if !ft.is_file() {
+            return Err(format!("{show}: is a special file"));
+        }
+        let home_bytes = fs::read(&target).map_err(|e| format!("{show}: {e}"))?;
+        let repo_bytes = fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        Ok(if home_bytes == repo_bytes {
+            Action::Heal
+        } else {
+            Action::Conflict
+        })
+    }
+
+    // ------------------------------------------------------------ decide
+
+    fn repo_label(&self, src: &Path) -> String {
+        format!(
+            "repo/{}",
+            src.strip_prefix(self.repo).unwrap_or(src).display()
+        )
+    }
+
+    pub fn diff(&self, it: &Item) -> Result<String> {
+        let repo = fs::read(&it.src)?;
+        let home = fs::read(self.home.join(&it.rel))?;
+        Ok(render_diff(
+            &repo,
+            &home,
+            &self.repo_label(&it.src),
+            &tilde(&it.rel),
+        ))
+    }
+
+    /// V3: every decision is collected before anything is applied.
+    pub fn decide(
+        &self,
+        plan: &Plan,
+        mode: OnConflict,
+        io: &mut Io,
+    ) -> Result<BTreeMap<PathBuf, Choice>> {
+        let conflicts: Vec<&Item> = plan
+            .items
+            .iter()
+            .filter(|i| i.action == Action::Conflict)
+            .collect();
+        let n = conflicts.len();
+        let mut choices = BTreeMap::new();
+        if n == 0 {
+            return Ok(choices);
+        }
+        let mut all = match mode {
+            OnConflict::Adopt => Some(Choice::Adopt),
+            OnConflict::Restore => Some(Choice::Restore),
+            OnConflict::Abort => bail!(
+                "{n} conflicting file(s); aborted, nothing changed (use --on-conflict adopt|restore or run interactively)"
+            ),
+            OnConflict::Prompt if !io.interactive => bail!(
+                "{n} conflicting file(s) and no TTY; nothing changed (pass --on-conflict adopt|restore|abort)"
+            ),
+            OnConflict::Prompt => None,
+        };
+        for (i, it) in conflicts.iter().enumerate() {
+            if let Some(c) = all {
+                choices.insert(it.rel.clone(), c);
+                continue;
+            }
+            writeln!(
+                io.out,
+                "\n{} ({}/{n})",
+                util::bold(&format!("conflict: {}", tilde(&it.rel))),
+                i + 1
+            )?;
+            write!(io.out, "{}", self.diff(it)?)?;
+            let choice = loop {
+                write!(
+                    io.out,
+                    "[a]dopt home→repo  [r]estore repo→home (backup)  [s]kip  [q]uit  (A/R/S = all remaining) > "
+                )?;
+                io.out.flush()?;
+                let mut line = String::new();
+                if io.input.read_line(&mut line)? == 0 {
+                    bail!("aborted (EOF); nothing changed");
+                }
+                let (c, sticky) = match line.trim() {
+                    "a" => (Choice::Adopt, false),
+                    "r" => (Choice::Restore, false),
+                    "s" => (Choice::Skip, false),
+                    "A" => (Choice::Adopt, true),
+                    "R" => (Choice::Restore, true),
+                    "S" => (Choice::Skip, true),
+                    "q" | "Q" => bail!("aborted; nothing changed"),
+                    _ => continue,
+                };
+                if sticky {
+                    all = Some(c);
+                }
+                break c;
+            };
+            choices.insert(it.rel.clone(), choice);
+        }
+        Ok(choices)
+    }
+
+    // ------------------------------------------------------------ apply
+
+    pub fn apply(
+        &self,
+        plan: &Plan,
+        choices: &BTreeMap<PathBuf, Choice>,
+        state: &mut State,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        let ts = util::timestamp_compact();
+        for it in &plan.items {
+            let target = self.home.join(&it.rel);
+            let show = tilde(&it.rel);
+            match it.action {
+                Action::Ok => {}
+                Action::Create => {
+                    if let Some(p) = target.parent() {
+                        fs::create_dir_all(p)
+                            .with_context(|| format!("creating {}", p.display()))?;
+                    }
+                    symlink_atomic(&it.src, &target)?;
+                    writeln!(out, "  {} {show}", util::green("+ link"))?;
+                }
+                Action::Normalize => {
+                    symlink_atomic(&it.src, &target)?;
+                    writeln!(out, "  {} {show}", util::cyan("~ fix "))?;
+                }
+                Action::Heal => {
+                    symlink_atomic(&it.src, &target)?;
+                    writeln!(out, "  {} {show}", util::cyan("= heal"))?;
+                }
+                Action::Conflict => match choices.get(&it.rel).copied().unwrap_or(Choice::Skip) {
+                    Choice::Adopt => {
+                        let bytes = fs::read(&target)?;
+                        state::write_atomic(&it.src, &bytes)?;
+                        symlink_atomic(&it.src, &target)?;
+                        writeln!(
+                            out,
+                            "  {} {show} → {}",
+                            util::yellow("< adopt"),
+                            self.repo_label(&it.src)
+                        )?;
+                    }
+                    Choice::Restore => {
+                        let b = state::backup(self.home, &ts, &it.rel, &target)?;
+                        symlink_atomic(&it.src, &target)?;
+                        writeln!(
+                            out,
+                            "  {} {show} (backup: {})",
+                            util::yellow("> restore"),
+                            b.display()
+                        )?;
+                    }
+                    Choice::Skip => {
+                        state.managed_links.remove(&it.rel);
+                        writeln!(out, "  {} {show}", util::dim("· skip"))?;
+                        continue;
+                    }
+                },
+            }
+            state.managed_links.insert(it.rel.clone());
+        }
+        for rel in &plan.unlinks {
+            let target = self.home.join(rel);
+            fs::remove_file(&target).with_context(|| format!("removing {}", target.display()))?;
+            if let Some(p) = target.parent() {
+                prune(p, self.home);
+            }
+            state.managed_links.remove(rel);
+            writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
+        }
+        for rel in &plan.forget {
+            state.managed_links.remove(rel);
+        }
+        Ok(())
+    }
+
+    pub fn report(&self, plan: &Plan, dry: bool, out: &mut dyn Write) -> Result<()> {
+        for w in &plan.warnings {
+            writeln!(out, "{} {w}", util::yellow("warning:"))?;
+        }
+        for e in &plan.errors {
+            writeln!(out, "{} {e}", util::red("error:"))?;
+        }
+        if dry {
+            for it in &plan.items {
+                let tag = match it.action {
+                    Action::Ok => continue,
+                    Action::Create => util::green("+ link"),
+                    Action::Normalize => util::cyan("~ fix "),
+                    Action::Heal => util::cyan("= heal"),
+                    Action::Conflict => util::yellow("! conflict"),
+                };
+                writeln!(out, "  {tag} {}", tilde(&it.rel))?;
+            }
+            for rel in &plan.unlinks {
+                writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Full reconcile: Plan → (bail on hard errors, V2) → Decide → Apply.
+    pub fn link(&self, ctx: &Ctx, opts: LinkOpts, io: &mut Io) -> Result<Counts> {
+        let mut state = State::load(self.home)?;
+        let plan = self.plan(ctx, &state)?;
+        let counts = plan.counts();
+        self.report(&plan, opts.dry, io.out)?;
+        if !plan.errors.is_empty() {
+            bail!("{} hard error(s); nothing changed", plan.errors.len());
+        }
+        if opts.dry {
+            for it in plan.items.iter().filter(|i| i.action == Action::Conflict) {
+                write!(io.out, "{}", self.diff(it)?)?;
+            }
+            writeln!(io.out, "{} {counts}", util::dim("dry run:"))?;
+            return Ok(counts);
+        }
+        let choices = self.decide(&plan, opts.on_conflict, io)?;
+        let before = state.clone();
+        let res = self.apply(&plan, &choices, &mut state, io.out);
+        if state != before || !util::state_path(self.home).exists() {
+            state.save(self.home)?;
+        }
+        res?;
+        writeln!(io.out, "{counts}")?;
+        Ok(counts)
+    }
+
+    // ------------------------------------------------------------ unlink
+
+    /// Remove every owned link (tracked, or — with empty state — any repo file's
+    /// link), prune empty parents, clear state. Never touches foreign entries (V6).
+    pub fn unlink_all(&self, dry: bool, out: &mut dyn Write) -> Result<usize> {
+        let mut state = State::load(self.home)?;
+        let mut cands = state.managed_links.clone();
+        if cands.is_empty() {
+            for (name, m) in &self.manifest.modules {
+                if let Some(files) = self.module_files(name, m)? {
+                    cands.extend(files);
+                }
+            }
+        }
+        let mut n = 0;
+        for rel in &cands {
+            let target = self.home.join(rel);
+            if !self.is_owned_link(&target) {
+                continue;
+            }
+            n += 1;
+            if dry {
+                writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
+                continue;
+            }
+            fs::remove_file(&target).with_context(|| format!("removing {}", target.display()))?;
+            if let Some(p) = target.parent() {
+                prune(p, self.home);
+            }
+            state.managed_links.remove(rel);
+            writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
+        }
+        if !dry {
+            state.managed_links.clear();
+            state.save(self.home)?;
+        }
+        Ok(n)
+    }
+
+    // ------------------------------------------------------------ add (V11)
+
+    pub fn add(
+        &self,
+        ctx: &Ctx,
+        path: &Path,
+        module: &str,
+        force: bool,
+        io: &mut Io,
+    ) -> Result<()> {
+        if module.is_empty()
+            || !module
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            bail!("invalid module name `{module}` (use letters, digits, `-`, `_`)");
+        }
+        let abs = util::expand_path(path, self.home)?;
+        let rel = match abs.strip_prefix(self.home) {
+            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
+            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
+        };
+        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
+            bail!("{} is inside the repo; refusing", abs.display());
+        }
+        if abs.starts_with(util::state_dir(self.home)) {
+            bail!("{} is dots' own state; refusing", abs.display());
+        }
+        let md = fs::symlink_metadata(&abs).with_context(|| format!("{}", abs.display()))?;
+        if md.file_type().is_symlink() {
+            if self.owned(&abs) {
+                bail!("{} is already managed by dots", tilde(&rel));
+            }
+            bail!(
+                "{} is a symlink pointing outside the repo; refusing",
+                tilde(&rel)
+            );
+        }
+
+        let declared = self.manifest.modules.get(module);
+        let fallback = Module::default();
+        let m = declared.unwrap_or(&fallback);
+        let mroot = self.repo.join(m.dir(module));
+        let ig = Ignore::new(&self.manifest.ignore, &m.ignore)?;
+
+        let mut files = Vec::new();
+        if md.is_dir() {
+            let mut all = Vec::new();
+            walk(self.home, &rel, &ig, &mut all)?;
+            for r in all {
+                let p = self.home.join(&r);
+                let fmd = fs::symlink_metadata(&p)?;
+                if fmd.is_file() {
+                    files.push(r);
+                } else if fmd.file_type().is_symlink() && self.owned(&p) {
+                    // already managed: nothing to do
+                } else {
+                    writeln!(
+                        io.out,
+                        "{} skipping {} (symlink or special file)",
+                        util::yellow("warning:"),
+                        tilde(&r)
+                    )?;
+                }
+            }
+        } else if md.is_file() {
+            files.push(rel.clone());
+        } else {
+            bail!("{} is a special file; refusing", tilde(&rel));
+        }
+        if files.is_empty() {
+            bail!("nothing to add under {}", tilde(&rel));
+        }
+
+        let collisions: Vec<String> = files
+            .iter()
+            .filter(|r| fs::symlink_metadata(mroot.join(r)).is_ok())
+            .map(|r| format!("  {}", self.repo_label(&mroot.join(r))))
+            .collect();
+        if !collisions.is_empty() {
+            bail!(
+                "already present in the repo; refusing:\n{}",
+                collisions.join("\n")
+            );
+        }
+
+        let sus = suspicious(self.home, &files)?;
+        if !sus.is_empty() && !force {
+            for s in &sus {
+                writeln!(io.out, "{} {s}", util::yellow("warning:"))?;
+            }
+            if !io.interactive {
+                bail!("suspicious file(s); re-run with --force to add anyway");
+            }
+            write!(io.out, "Add anyway? [y/N] ")?;
+            io.out.flush()?;
+            let mut line = String::new();
+            io.input.read_line(&mut line)?;
+            if !matches!(line.trim(), "y" | "Y" | "yes") {
+                bail!("aborted; nothing changed");
+            }
+        }
+
+        if declared.is_none() {
+            append_module(self.repo, module)?;
+            writeln!(io.out, "declared [modules.{module}] in {MANIFEST}")?;
+        } else if !m.when.matches(ctx) {
+            writeln!(
+                io.out,
+                "{} module `{module}` is inactive on this machine; its links will be removed on next sync",
+                util::yellow("warning:")
+            )?;
+        }
+
+        let mut state = State::load(self.home)?;
+        let res = self.add_files(&files, &mroot, &mut state, io.out);
+        state.save(self.home)?;
+        res
+    }
+
+    fn add_files(
+        &self,
+        files: &[PathBuf],
+        mroot: &Path,
+        state: &mut State,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        for rel in files {
+            let src = self.home.join(rel);
+            let dest = mroot.join(rel);
+            if let Some(p) = dest.parent() {
+                fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))?;
+            }
+            // copy (keeps mode) then atomically swap the original for a link:
+            // a crash in between leaves the original intact.
+            fs::copy(&src, &dest)
+                .with_context(|| format!("copying {} -> {}", src.display(), dest.display()))?;
+            symlink_atomic(&dest, &src)?;
+            state.managed_links.insert(rel.clone());
+            writeln!(
+                out,
+                "  {} {} → {}",
+                util::green("+ add"),
+                tilde(rel),
+                self.repo_label(&dest)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- helpers
+
+/// Recursive, sorted walk; ignored entries are skipped and ignored dirs never
+/// descended (V8). Symlinks are leaves.
+fn walk(root: &Path, rel: &Path, ig: &Ignore, out: &mut Vec<PathBuf>) -> Result<()> {
+    let dir = root.join(rel);
+    let mut entries = fs::read_dir(&dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let r = rel.join(e.file_name());
+        if ig.is_ignored(&r) {
+            continue;
+        }
+        if e.file_type()?.is_dir() {
+            walk(root, &r, ig, out)?;
+        } else {
+            out.push(r);
+        }
+    }
+    Ok(())
+}
+
+/// Create `target -> src` via a temp symlink in the target dir + `rename`.
+fn symlink_atomic(src: &Path, target: &Path) -> Result<()> {
+    let dir = target
+        .parent()
+        .with_context(|| format!("{} has no parent", target.display()))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(src, &tmp)
+        .with_context(|| format!("creating symlink {}", tmp.display()))?;
+    if let Err(e) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("replacing {}", target.display()));
+    }
+    Ok(())
+}
+
+/// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
+fn prune(mut dir: &Path, home: &Path) {
+    let cfg = home.join(".config");
+    while dir.starts_with(home) && dir != home && dir != cfg {
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        match dir.parent() {
+            Some(p) => dir = p,
+            None => break,
+        }
+    }
+}
+
+fn append_module(repo: &Path, module: &str) -> Result<()> {
+    let p = repo.join(MANIFEST);
+    let mut s = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+    if !s.is_empty() && !s.ends_with('\n') {
+        s.push('\n');
+    }
+    s.push_str(&format!("\n[modules.{module}]\n"));
+    Manifest::parse(&s).context("appending module would break dots.toml")?;
+    state::write_atomic(&p, s.as_bytes())
+}
+
+const SUSPICIOUS: &[&str] = &[
+    ".env*",
+    "hosts.yml",
+    "*.db",
+    "*.sqlite",
+    "id_rsa*",
+    "id_ed25519*",
+    "cache",
+];
+const MAX_SIZE: u64 = 1024 * 1024;
+
+fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
+    let pats: Vec<String> = SUSPICIOUS.iter().map(|s| s.to_string()).collect();
+    let ig = Ignore::new(&pats, &[])?;
+    let mut out = Vec::new();
+    for rel in files {
+        if ig.is_ignored(rel) {
+            out.push(format!("{} looks like a secret or cache file", tilde(rel)));
+        }
+        let size = fs::metadata(home.join(rel))?.len();
+        if size > MAX_SIZE {
+            out.push(format!("{} is large ({} KiB)", tilde(rel), size / 1024));
+        }
+    }
+    Ok(out)
+}
+
+/// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
+pub fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str) -> String {
+    let text = match (std::str::from_utf8(repo), std::str::from_utf8(home)) {
+        (Ok(a), Ok(b)) if !a.contains('\0') && !b.contains('\0') => Some((a, b)),
+        _ => None,
+    };
+    let Some((a, b)) = text else {
+        return format!(
+            "Binary files {repo_label} ({} bytes) and {home_label} ({} bytes) differ\n",
+            repo.len(),
+            home.len()
+        );
+    };
+    let diff = TextDiff::from_lines(a, b)
+        .unified_diff()
+        .context_radius(3)
+        .header(repo_label, home_label)
+        .to_string();
+    diff.lines()
+        .map(|l| {
+            let colored = if l.starts_with("+++") || l.starts_with("---") {
+                util::bold(l)
+            } else if l.starts_with('+') {
+                util::green(l)
+            } else if l.starts_with('-') {
+                util::red(l)
+            } else if l.starts_with("@@") {
+                util::cyan(l)
+            } else {
+                l.to_string()
+            };
+            colored + "\n"
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::util::Os;
+    use std::os::unix::fs::symlink;
+
+    struct T {
+        tmp: tempfile::TempDir,
+        home: PathBuf,
+        repo: PathBuf,
+    }
+
+    fn no_cmd(_: &str) -> bool {
+        false
+    }
+
+    fn put(p: &Path, s: &str) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, s).unwrap();
+    }
+
+    fn setup(manifest: &str) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = home.join(".files");
+        put(&repo.join(MANIFEST), manifest);
+        T { tmp, home, repo }
+    }
+
+    /// Every entry under `root` with link text / file content.
+    fn snapshot(root: &Path) -> Vec<String> {
+        fn rec(p: &Path, v: &mut Vec<String>) {
+            let mut es: Vec<_> = fs::read_dir(p)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            es.sort();
+            for e in es {
+                let md = fs::symlink_metadata(&e).unwrap();
+                if md.file_type().is_symlink() {
+                    v.push(format!(
+                        "L {} -> {}",
+                        e.display(),
+                        fs::read_link(&e).unwrap().display()
+                    ));
+                } else if md.is_dir() {
+                    v.push(format!("D {}", e.display()));
+                    rec(&e, v);
+                } else {
+                    v.push(format!("F {} {:?}", e.display(), fs::read(&e).unwrap()));
+                }
+            }
+        }
+        let mut v = Vec::new();
+        rec(root, &mut v);
+        v
+    }
+
+    impl T {
+        fn run(
+            &self,
+            profiles: &[&str],
+            opts: LinkOpts,
+            input: &str,
+            interactive: bool,
+        ) -> (Result<Counts>, String) {
+            let m = Manifest::load(&self.repo).unwrap();
+            let profiles: Vec<String> = profiles.iter().map(|s| s.to_string()).collect();
+            let ctx = Ctx {
+                os: Os::current(),
+                profiles: &profiles,
+                has_cmd: &no_cmd,
+            };
+            let l = Linker::new(&self.home, &self.repo, &m);
+            let mut out = Vec::new();
+            let mut inp = input.as_bytes();
+            let mut io = Io {
+                interactive,
+                input: &mut inp,
+                out: &mut out,
+            };
+            let r = l.link(&ctx, opts, &mut io);
+            (r, String::from_utf8(out).unwrap())
+        }
+
+        fn link(&self) -> Counts {
+            let (r, out) = self.run(&["full"], LinkOpts::default(), "", false);
+            r.unwrap_or_else(|e| panic!("{e:#}\n{out}"))
+        }
+
+        fn add(&self, path: &str, module: &str, force: bool) -> Result<String> {
+            let m = Manifest::load(&self.repo).unwrap();
+            let profiles = vec!["full".to_string()];
+            let ctx = Ctx {
+                os: Os::current(),
+                profiles: &profiles,
+                has_cmd: &no_cmd,
+            };
+            let l = Linker::new(&self.home, &self.repo, &m);
+            let mut out = Vec::new();
+            let mut inp: &[u8] = b"";
+            let mut io = Io {
+                interactive: false,
+                input: &mut inp,
+                out: &mut out,
+            };
+            l.add(&ctx, &self.home.join(path), module, force, &mut io)?;
+            Ok(String::from_utf8(out).unwrap())
+        }
+
+        fn state(&self) -> State {
+            State::load(&self.home).unwrap()
+        }
+    }
+
+    const BASIC: &str = "[modules.base]\n[modules.extended]\nwhen = { profile = \"full\" }\n";
+
+    #[test]
+    fn creates_absolute_links_then_is_idempotent() {
+        let t = setup(BASIC);
+        put(&t.repo.join("base/.zshrc"), "z");
+        put(&t.repo.join("base/.config/fish/config.fish"), "f");
+        let c = t.link();
+        assert_eq!(c.create, 2);
+        let l = fs::read_link(t.home.join(".config/fish/config.fish")).unwrap();
+        assert!(l.is_absolute());
+        assert_eq!(l, t.repo.join("base/.config/fish/config.fish"));
+        assert_eq!(t.state().managed_links.len(), 2);
+        let c = t.link();
+        assert_eq!((c.ok, c.create), (2, 0));
+    }
+
+    #[test]
+    fn normalizes_relative_stow_links() {
+        let t = setup(BASIC);
+        put(&t.repo.join("base/.config/tmux/tmux.conf"), "t");
+        fs::create_dir_all(t.home.join(".config/tmux")).unwrap();
+        symlink(
+            "../../.files/base/.config/tmux/tmux.conf",
+            t.home.join(".config/tmux/tmux.conf"),
+        )
+        .unwrap();
+        assert_eq!(t.link().normalize, 1);
+        assert_eq!(
+            fs::read_link(t.home.join(".config/tmux/tmux.conf")).unwrap(),
+            t.repo.join("base/.config/tmux/tmux.conf")
+        );
+    }
+
+    #[test]
+    fn heals_identical_files_noninteractively() {
+        let t = setup(BASIC);
+        put(&t.repo.join("base/.gitconfig"), "same");
+        put(&t.home.join(".gitconfig"), "same");
+        assert_eq!(t.link().heal, 1);
+        assert!(
+            fs::symlink_metadata(t.home.join(".gitconfig"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn hard_errors_abort_before_any_mutation() {
+        type Arrange = fn(&T);
+        let cases: Vec<(&str, Arrange)> = vec![
+            ("foreign symlink", |t: &T| {
+                put(&t.repo.join("base/.b"), "b");
+                symlink("/etc/hosts", t.home.join(".b")).unwrap();
+            }),
+            ("provided by both", |t: &T| {
+                put(&t.repo.join("base/.dup"), "1");
+                put(&t.repo.join("extended/.dup"), "2");
+            }),
+            ("is a directory", |t: &T| {
+                put(&t.repo.join("base/.d"), "x");
+                fs::create_dir_all(t.home.join(".d")).unwrap();
+            }),
+            ("not a directory", |t: &T| {
+                put(&t.repo.join("base/.n/inner"), "x");
+                put(&t.home.join(".n"), "file");
+            }),
+            ("folded directory", |t: &T| {
+                put(&t.repo.join("base/.config/nvim/init.lua"), "x");
+                fs::create_dir_all(t.home.join(".config")).unwrap();
+                symlink(
+                    t.repo.join("base/.config/nvim"),
+                    t.home.join(".config/nvim"),
+                )
+                .unwrap();
+            }),
+            ("inside the repo", |t: &T| {
+                put(&t.repo.join("base/.files/x"), "x")
+            }),
+        ];
+        for (needle, arrange) in cases {
+            let t = setup(BASIC);
+            put(&t.repo.join("base/.a"), "a"); // would be created
+            arrange(&t);
+            let before = snapshot(t.tmp.path());
+            let (r, out) = t.run(&["full"], LinkOpts::default(), "", false);
+            assert!(r.is_err(), "{needle}: expected error");
+            assert!(out.contains(needle), "{needle}: {out}");
+            assert_eq!(snapshot(t.tmp.path()), before, "{needle}: disk mutated");
+        }
+    }
+
+    fn conflicts(t: &T, names: &[&str]) {
+        for n in names {
+            put(&t.repo.join(format!("base/{n}")), "repo\n");
+            put(&t.home.join(n), "home\n");
+        }
+        put(&t.repo.join("base/.new"), "n"); // would be created
+    }
+
+    #[test]
+    fn conflict_abort_paths_leave_disk_untouched() {
+        for (mode, input, interactive) in [
+            (OnConflict::Prompt, "", false), // non-TTY
+            (OnConflict::Prompt, "", true),  // EOF
+            (OnConflict::Prompt, "a\nq\n", true),
+            (OnConflict::Abort, "", true),
+        ] {
+            let t = setup(BASIC);
+            conflicts(&t, &[".c1", ".c2"]);
+            let before = snapshot(t.tmp.path());
+            let opts = LinkOpts {
+                dry: false,
+                on_conflict: mode,
+            };
+            let (r, _) = t.run(&["full"], opts, input, interactive);
+            assert!(r.is_err(), "{mode:?} {input:?}");
+            assert_eq!(snapshot(t.tmp.path()), before, "{mode:?} {input:?}");
+        }
+    }
+
+    #[test]
+    fn adopt_restore_skip() {
+        let t = setup(BASIC);
+        conflicts(&t, &[".a", ".r", ".s"]);
+        let (r, out) = t.run(&["full"], LinkOpts::default(), "x\na\nr\ns\n", true);
+        r.unwrap();
+        assert!(out.contains("-repo") && out.contains("+home"), "{out}");
+        // adopt: repo takes home content, target is a link
+        assert_eq!(
+            fs::read_to_string(t.repo.join("base/.a")).unwrap(),
+            "home\n"
+        );
+        assert!(t.home.join(".a").is_symlink());
+        // restore: backup holds home content, target links to repo content
+        assert_eq!(fs::read_to_string(t.home.join(".r")).unwrap(), "repo\n");
+        let backups: Vec<_> = fs::read_dir(util::backups_dir(&t.home)).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        let b = backups[0].as_ref().unwrap().path().join(".r");
+        assert_eq!(fs::read_to_string(b).unwrap(), "home\n");
+        // skip: untouched, not managed
+        assert!(!t.home.join(".s").is_symlink());
+        assert_eq!(fs::read_to_string(t.home.join(".s")).unwrap(), "home\n");
+        let st = t.state();
+        assert!(!st.managed_links.contains(Path::new(".s")));
+        assert!(st.managed_links.contains(Path::new(".a")));
+    }
+
+    #[test]
+    fn uppercase_applies_to_all() {
+        let t = setup(BASIC);
+        conflicts(&t, &[".x", ".y", ".z"]);
+        let (r, _) = t.run(&["full"], LinkOpts::default(), "R\n", true);
+        r.unwrap();
+        for n in [".x", ".y", ".z"] {
+            assert_eq!(fs::read_to_string(t.home.join(n)).unwrap(), "repo\n");
+        }
+    }
+
+    #[test]
+    fn on_conflict_adopt_noninteractive() {
+        let t = setup(BASIC);
+        conflicts(&t, &[".q"]);
+        let opts = LinkOpts {
+            dry: false,
+            on_conflict: OnConflict::Adopt,
+        };
+        t.run(&["full"], opts, "", false).0.unwrap();
+        assert_eq!(
+            fs::read_to_string(t.repo.join("base/.q")).unwrap(),
+            "home\n"
+        );
+    }
+
+    #[test]
+    fn dry_run_is_read_only() {
+        let t = setup(BASIC);
+        conflicts(&t, &[".c"]);
+        put(&t.repo.join("base/.same"), "s");
+        put(&t.home.join(".same"), "s");
+        put(&t.repo.join("extended/.ext"), "e");
+        t.link_with_input("full", "s\n");
+        // now make `.ext` stale and add a relative link to normalize
+        put(&t.repo.join("base/.rel"), "r");
+        symlink(".files/base/.rel", t.home.join(".rel")).unwrap();
+        let before = snapshot(t.tmp.path());
+        let opts = LinkOpts {
+            dry: true,
+            on_conflict: OnConflict::Adopt,
+        };
+        let (r, out) = t.run(&[], opts, "", false);
+        let c = r.unwrap();
+        assert_eq!((c.unlink, c.normalize, c.conflict), (1, 1, 1), "{out}");
+        assert_eq!(snapshot(t.tmp.path()), before);
+    }
+
+    impl T {
+        fn link_with_input(&self, profile: &str, input: &str) {
+            let (r, out) = self.run(&[profile], LinkOpts::default(), input, true);
+            r.unwrap_or_else(|e| panic!("{e:#}\n{out}"));
+        }
+    }
+
+    #[test]
+    fn stale_unlink_prunes_but_keeps_config() {
+        let t = setup(BASIC);
+        put(&t.repo.join("extended/.config/a/b/f"), "f");
+        put(&t.repo.join("extended/.config/other/keep"), "k");
+        put(&t.home.join(".config/other/mine"), "m");
+        t.link();
+        assert!(t.home.join(".config/a/b/f").is_symlink());
+        let (r, _) = t.run(&[], LinkOpts::default(), "", false);
+        assert_eq!(r.unwrap().unlink, 2);
+        assert!(!t.home.join(".config/a").exists());
+        assert!(t.home.join(".config").is_dir());
+        assert!(t.home.join(".config/other/mine").exists());
+        assert!(t.state().managed_links.is_empty());
+    }
+
+    #[test]
+    fn never_deletes_foreign_links() {
+        let t = setup(BASIC);
+        put(&t.repo.join("base/.ok"), "o");
+        t.link();
+        // a tracked path that has since become a foreign link / regular file
+        let mut st = t.state();
+        st.managed_links.insert(".foreign".into());
+        st.managed_links.insert(".plain".into());
+        st.save(&t.home).unwrap();
+        symlink("/etc/hosts", t.home.join(".foreign")).unwrap();
+        put(&t.home.join(".plain"), "p");
+        t.link();
+        assert!(t.home.join(".foreign").is_symlink());
+        assert!(t.home.join(".plain").is_file());
+        assert!(!t.state().managed_links.contains(Path::new(".foreign")));
+
+        // `dots unlink` also only touches owned links
+        let m = Manifest::load(&t.repo).unwrap();
+        let l = Linker::new(&t.home, &t.repo, &m);
+        let mut out = Vec::new();
+        assert_eq!(l.unlink_all(false, &mut out).unwrap(), 1);
+        assert!(!t.home.join(".ok").exists());
+        assert!(t.home.join(".foreign").is_symlink());
+        assert!(t.home.join(".plain").is_file());
+    }
+
+    #[test]
+    fn first_run_unlinks_inactive_modules() {
+        let t = setup("[modules.base]\n[modules.off]\nwhen = { profile = \"nope\" }\n");
+        put(&t.repo.join("off/.offrc"), "x");
+        symlink(".files/off/.offrc", t.home.join(".offrc")).unwrap();
+        assert_eq!(t.link().unlink, 1);
+        assert!(!t.home.join(".offrc").exists());
+    }
+
+    #[test]
+    fn ignore_globs_are_respected() {
+        let t =
+            setup("ignore = [\".DS_Store\"]\n[modules.base]\nignore = [\"README.md\", \"skip\"]\n");
+        put(&t.repo.join("base/README.md"), "r");
+        put(&t.repo.join("base/.DS_Store"), "d");
+        put(&t.repo.join("base/.config/skip/x"), "x");
+        put(&t.repo.join("base/.keep"), "k");
+        assert_eq!(t.link().create, 1);
+    }
+
+    #[test]
+    fn add_moves_and_appends_module() {
+        let t = setup("[modules.base]\n");
+        put(&t.home.join(".config/fish/config.fish"), "fish");
+        put(&t.home.join(".config/fish/functions/f.fish"), "fn");
+        let out = t.add(".config/fish", "shell", false).unwrap();
+        assert!(out.contains("declared [modules.shell]"), "{out}");
+        let m = Manifest::load(&t.repo).unwrap();
+        assert!(m.modules.contains_key("shell"));
+        let link = t.home.join(".config/fish/functions/f.fish");
+        assert!(link.is_symlink());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "fn");
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            t.repo.join("shell/.config/fish/functions/f.fish")
+        );
+        assert_eq!(t.state().managed_links.len(), 2);
+        // a subsequent link run sees everything as ok
+        assert_eq!(t.link().ok, 2);
+    }
+
+    #[test]
+    fn add_refusals() {
+        let t = setup("[modules.base]\n");
+        put(&t.tmp.path().join("outside"), "o");
+        assert!(t.add("../outside", "base", false).is_err());
+
+        put(&t.repo.join("base/.managed"), "m");
+        t.link();
+        let e = t.add(".managed", "base", false).unwrap_err();
+        assert!(e.to_string().contains("already managed"));
+
+        symlink("/etc/hosts", t.home.join(".ext")).unwrap();
+        assert!(t.add(".ext", "base", false).is_err());
+
+        put(&t.home.join(".dup"), "home");
+        put(&t.repo.join("base/.dup"), "repo");
+        let e = t.add(".dup", "base", false).unwrap_err();
+        assert!(format!("{e:#}").contains("already present"));
+        assert_eq!(fs::read_to_string(t.home.join(".dup")).unwrap(), "home");
+
+        put(&t.home.join(".env.local"), "SECRET=1");
+        let before = snapshot(t.tmp.path());
+        assert!(t.add(".env.local", "base", false).is_err());
+        assert_eq!(snapshot(t.tmp.path()), before);
+        t.add(".env.local", "base", true).unwrap();
+        assert!(t.home.join(".env.local").is_symlink());
+
+        assert!(t.add(".x", "bad name", false).is_err());
+    }
+
+    #[test]
+    fn binary_diff_is_safe() {
+        let d = render_diff(b"a\0b", b"c", "repo/x", "~/x");
+        assert!(d.starts_with("Binary files"));
+        let d = render_diff(b"one\ntwo\n", b"one\nthree\n", "repo/x", "~/x");
+        assert!(d.contains("-two") && d.contains("+three"));
+    }
+}

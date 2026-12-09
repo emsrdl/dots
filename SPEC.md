@@ -63,7 +63,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T1 | x | Implement `src/util.rs` (home/state/default paths, OS/cmd detection, lexical normalize, UTC timestamps, ANSI TTY helpers) | I.state, V6, V12 |
 | T2 | x | Implement `src/manifest.rs` (`dots.toml` schema, `when` matcher, glob ignore matcher, greenfield/existing-dir templates + README) | I.manifest, V8, V12 |
 | T3 | x | Implement `src/state.rs` (atomic `config.toml` & `state.toml` load/save, timestamped backup helper) | I.state, V5, V9, V12 |
-| T4 | . | Implement `src/linker.rs` (Plan→Decide→Apply engine, lexical ownership, atomic symlink/copy, `similar` diff + prompts, empty-parent pruning, `add` + `unlink`) | I.cli, V1, V2, V3, V4, V5, V6, V7, V8, V11, V12 |
+| T4 | x | Implement `src/linker.rs` (Plan→Decide→Apply engine, lexical ownership, atomic symlink/copy, `similar` diff + prompts, empty-parent pruning, `add` + `unlink`) | I.cli, V1, V2, V3, V4, V5, V6, V7, V8, V11, V12 |
 | T5 | . | Implement `src/install.rs` (Brewfile stdin pipe, `pacman`, `apt`, `run` hooks, `--dry` plan) | I.manifest, I.cli, V1, V10, V12 |
 | T6 | . | Implement `src/git.rs` (system `git` wrapper: clone, init, pull `--autostash`, status, add/commit, ahead count, diffstat summary, push, no-remote handling) | I.cli, V1, V12 |
 | T7 | . | Wire `src/main.rs` (`clap` CLI for default sync, `sync`, `link`, `install`, `status`, `init`, `config`, `add`, `unlink`) | I.cli, V1, V12 |

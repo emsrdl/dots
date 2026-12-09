@@ -182,7 +182,17 @@ pub fn resolve_link(link: &Path) -> Option<PathBuf> {
     } else {
         link.parent().unwrap_or(Path::new("/")).join(raw)
     };
-    Some(canonicalize_lossy(&abs))
+    Some(canonicalize_parent(&abs))
+}
+
+/// Canonicalize only the parent dir; keep the final component as-is so a
+/// path whose last element is itself a symlink is not followed.
+pub fn canonicalize_parent(p: &Path) -> PathBuf {
+    let p = normalize(p);
+    match (p.parent(), p.file_name()) {
+        (Some(parent), Some(name)) => canonicalize_lossy(parent).join(name),
+        _ => canonicalize_lossy(&p),
+    }
 }
 
 /// Is `p` equal to or below `root`? Both sides are lossily canonicalized.
