@@ -1,46 +1,57 @@
 # SPEC — `dots`
 
 ## §G
-Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` OS/profile modules + optional installs, atomic-write conflict healing, and 1-command git sync.
+Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
 - Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `globset`, `similar`, `anyhow`; `tempfile` dev-only).
 - Targets: macOS (`arm64`), Linux (`x86_64`, `arm64`).
 - Git operations via system `git` binary (`std::process::Command`), never `libgit2`/`git2` (preserves SSH agent, `gh` credential helper, `--autostash`, clean cross-compile).
 - Default dotfiles repo dir: `~/.files` (overridable via `--dir` or machine config).
-- Machine config & state live outside `~/.config` at `~/.local/state/dots/` (`config.toml`, `state.toml`, `backups/<timestamp>/`) so machine-local state is never synced into repo.
+- Machine config (user-edited) at `~/.config/dots/config.toml`; tool-managed state at `~/.local/state/dots/` (`state.toml`, `backups/<timestamp>/`). Neither is ever inside the repo.
 - Resolve `$HOME` from `HOME` env var (keeps integration tests deterministic and isolated).
 - Symlinks always file-level (no directory folding) and absolute paths.
-- Daily `dots` / `dots sync` skips installs by default; installs run only via `dots install`, `--install`, or machine config `sync_install = true`.
-- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table.
+- Daily `dots` / `dots sync` never installs unless `--install`. Installs run on `dots init` and `dots install`.
+- Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
+- Everything user-facing (code, output, generated files, docs) in English; minimal comments.
+- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
 
 ## §I
 
 ### I.manifest (`<repo>/dots.toml`)
-- `ignore: Vec<String>` — global glob patterns (matched against full relative path or any path component).
-- `[modules.<name>]`:
-  - `path?: String` — relative dir inside repo (default `<name>`).
-  - `when?: { os?: str|[str], has_cmd?: str|[str], profile?: str|[str] }` — `os` accepts `macos`/`mac`/`darwin`, `linux`, `windows`; `has_cmd` requires all listed executables on `PATH` (plus macOS brew fallback `/opt/homebrew/bin/brew`, `/usr/local/bin/brew`); `profile` matches if any listed profile is active on machine.
-  - `ignore?: Vec<String>` — module-specific globs merged with global `ignore`.
-  - `[modules.<name>.install]`: `brew: [str]`, `cask: [str]`, `pacman: [str]`, `apt: [str]`, `run: [str]`.
+- `ignore?: [str]` — extra globs (matched against full relative path or any component); built-in always: `.git`, `.DS_Store`.
+- `[profiles.<name>]`: `when?: "always" | { os?: str|[str], has_cmd?: str|[str] }`, `modules?: [str]`, `installs?: [str]`. `when` only pre-selects profiles during `dots init`.
+- `[modules.<name>]` (optional; folder `<repo>/<name>/` is the module): `brew?`, `pacman?`, `apt?`, `mise?: [str]`. `brew` entry `cask:<x>` = cask `<x>`.
+- `[installs.<name>]`: same package keys; no folder.
+- Names: `[A-Za-z0-9_-]+`; `setup` reserved.
+
+### I.setup (`<repo>/setup/<name>.sh`, optional per module/install)
+- Bash, defines `apply()` (required) and `check()` (optional, exit 0 = already set up). Sourced with `cwd = <repo>`, env `DOTS_REPO`, `DOTS_OS`, inherited stdio.
+- Template via `dots add-setup <name>`.
+
+### I.config (`~/.config/dots/config.toml`, per machine)
+- `repo: path` (default `~/.files`, `~` expanded), `profiles: [str]`, `installs: bool` (default `true`; `false` = only link + sync).
+- Written once by `dots init` (with short comments), then only edited by the user.
 
 ### I.state (`~/.local/state/dots/`)
-- `config.toml`: `{ repo: PathBuf, profiles: Vec<String>, sync_install: bool }` (defaults: `~/.files`, `["full"]`, `false`).
 - `state.toml`: `{ managed_links: BTreeSet<PathBuf> }` (relative paths under `$HOME`).
 - `backups/<YYYYMMDD-HHMMSS>/<rel_path>`: automatic copy before `[r]estore` replaces a diverging regular file.
 
 ### I.cli (`dots`)
 - Global optional override: `--dir <path>`.
-- `dots` / `dots sync [--dry|--dry-run] [-y|--yes] [--install|--no-install] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — `git pull --autostash` → reconcile links → optional install → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → show changed files summary + push prompt (`[y/N]`, skipped with `-y`). Repos without remote skip pull/push cleanly.
+- `dots` / `dots sync [--dry|--dry-run] [-y|--yes] [--install] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — `git pull --autostash` → reconcile links → optional install → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → show changed files summary + push prompt (`[y/N]`, skipped with `-y`). Repos without remote skip pull/push cleanly.
 - `dots link [--dry|--dry-run] [--on-conflict prompt|abort|adopt|restore]` — reconcile symlinks only (no git).
-- `dots install [--dry|--dry-run]` — run active modules' install blocks (`brew`+`cask` piped to `brew bundle --file=-`; `pacman -S --noconfirm --needed`; `apt-get install -y`; `sh -c` for `run` with `cwd = <repo>`).
-- `dots status` — read-only overview: repo path, OS, active profiles, active/inactive modules, link plan summary (ok/create/normalize/heal/conflicts/unlinks/hard errors), git status.
-- `dots init [url] [--dir <path>] [--profile <p>]... [--sync-install] [--install]` — 3 modes:
-  1. `url` given: clone to dir, write machine config, reconcile links (+ install if `--install`).
-  2. Existing local dir without `dots.toml`: infer modules from existing dirs, write `dots.toml` + machine config.
-  3. Greenfield (dir absent): create dir, `git init -b main`, `base/`, default `dots.toml`, starter `README.md`, write machine config.
-- `dots config [show | set-profiles <csv> | set-sync-install <bool> | set-repo <path>]` — view/update `~/.local/state/dots/config.toml`.
-- `dots add <path> --module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Undeclared `<name>` → append empty `[modules.<name>]` to `dots.toml` + report. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
+- `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
+- `dots status` — read-only overview: config path, repo, OS, profiles, installs flag, active modules/installs, setup scripts, link plan summary, git status.
+- `dots init [url] [--profile <p>]... [--no-install] [-y|--yes]`:
+  1. Machine config already exists → error (edit it instead).
+  2. `url` → clone into repo dir (absent or empty).
+  3. Repo dir absent → greenfield: `git init -b main`, `base/`, `dots.toml`, `README.md`.
+  4. Repo dir without `dots.toml` → write inferred `dots.toml` (one profile per top-level dir) and stop for review.
+  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY, ask installs (unless `--no-install`), write config, link, install if `installs`.
+- `dots config` — print config path, content, available profiles. `dots config edit` — open in `$VISUAL`/`$EDITOR`/`vi`, then validate.
+- `dots add <path> --module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
+- `dots add-setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
 - `dots unlink [--dry|--dry-run]` — remove all dots-managed symlinks and prune empty parent dirs, clear `state.toml`.
 
 ## §V
@@ -50,13 +61,17 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V4: Byte-identical regular files at target path are always silently healed to symlinks (even non-interactively) via atomic temp-symlink + `rename` in target dir.
 - V5: Diverging regular files show native unified diff (`similar`, colored on TTY, binary-safe); `[a]dopt` atomically updates repo file then atomically replaces target with symlink; `[r]estore` backs up target to `~/.local/state/dots/backups/<ts>/<rel>` before atomic symlink replacement; `[s]kip` leaves target untouched and excludes it from `managed_links`. Uppercase `A`/`R`/`S` apply adopt/restore/skip to all remaining conflicts.
 - V6: Ownership check resolves symlink targets lexically (handling dangling links and macOS `/var` → `/private/var` canonicalization) so `dots` detects and normalizes existing relative Stow symlinks into `<repo>` and never deletes foreign symlinks or non-owned regular files during unlink.
-- V7: Unlinking (module deactivation, profile switch, deleted repo file, `dots unlink`) removes stale owned symlinks tracked in `state.toml` (plus inactive modules on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`.
-- V8: Ignore matching skips files/dirs matching either full relative path or any path component from global or module `ignore` globs without descending into ignored directories.
-- V9: `config.toml` and `state.toml` writes are atomic (temp file in same dir + `rename`).
-- V10: `dots install` deduplicates packages preserving module order, skips unavailable package managers cleanly, pipes `brew` + `cask` to `brew bundle --file=-`, and runs `run` hooks with `cwd = <repo>`.
+- V7: Unlinking (module deactivation, profile switch, deleted repo file, `dots unlink`) removes stale owned symlinks tracked in `state.toml` (plus files of every inactive module referenced by any profile on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`.
+- V8: Ignore matching skips files/dirs matching either full relative path or any path component from built-in (`.git`, `.DS_Store`) or manifest `ignore` globs without descending into ignored directories.
+- V9: `config.toml` and `state.toml` writes are atomic (temp file in same dir + `rename`); dots writes `config.toml` only during `init`.
+- V10: `dots install` deduplicates packages in profile order; skips missing managers with a note; `brew` + `cask:` → `brew bundle --file=-` (casks macOS-only); `apt-get update` precedes apt installs; failed `pacman`/`apt`/`mise` batch → retry per package, report each failure; a failed step never stops later steps, overall exit ≠ 0.
 - V11: `dots add` refuses paths outside `$HOME`, already-managed links, external symlinks, existing repo collisions, and non-interactive suspicious files without `--force`.
 - V12: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` exit 0.
 - V13: Read-only paths (`dots status`, every `--dry`) leave `<repo>/.git` byte-identical; ∀ `git` invocation from `src/git.rs` ! env `GIT_OPTIONAL_LOCKS=0` (⊥ index refresh writes).
+- V14: `Manifest::load` rejects before any action: profile `modules` entry without dir `<repo>/<name>/`, profile `installs` entry without `[installs.<name>]`, `[modules.<name>]` without dir, `[installs.<name>]` with a dir of the same name, reserved/invalid names, unknown `os`, unknown keys, bad globs.
+- V15: Only `dots init` evaluates `when`. Every other command uses `config.toml` profiles verbatim; unknown profile → error listing available profiles; missing config → error pointing to `dots init`.
+- V16: Setup script protocol: `check` passes → skip (`ok`); else `apply`; with `check`, `check` must pass after `apply` (`applied`) or the script is `failed`; no `apply` → `failed`. Scripts run after all packages, in profile order. `--dry` executes nothing (not even `check`).
+- V17: `installs = false` → `init` and `sync --install` skip packages + setup scripts; explicit `dots install` still runs, with a notice.
 
 ## §T
 | id | status | task | cites |
@@ -70,6 +85,14 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T7 | x | Wire `src/main.rs` (`clap` CLI for default sync, `sync`, `link`, `install`, `status`, `init`, `config`, `add`, `unlink`) | I.cli, V1, V12 |
 | T8 | x | Add unit & integration test suite (`tests/` with `tempfile` isolated `HOME`) covering V1–V11 | V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12 |
 | T9 | x | Read-only smoke test against real `~/.files` (`dots --dir ~/.files status`, `dots --dir ~/.files link --dry`) | V1, V6, V8 |
+| T10 | . | Manifest v2 in `src/manifest.rs`: profiles/modules/installs schema, `when` suggestion, repo validation, built-in ignores, greenfield + inferred templates | I.manifest, V8, V14 |
+| T11 | . | Machine config at `~/.config/dots/config.toml` in `src/state.rs`: load/validate/render-once, `select` profiles → active modules/installs | I.config, V9, V15 |
+| T12 | . | Linker on selected modules (no `when`), `add` requires active module | I.cli, V2, V6, V7, V8, V11 |
+| T13 | . | `src/install.rs` v2: `cask:`, `apt-get update`, per-package retry, `mise`, setup-script protocol, injectable runner | I.manifest, I.setup, V1, V10, V16, V17 |
+| T14 | . | CLI v2 in `src/main.rs`: init flow, `config`/`config edit`, `add-setup`, `sync --install`, status | I.cli, V1, V15, V17 |
+| T15 | . | Update unit + integration tests for v2 (V14–V17 named tests) | V1–V17 |
+| T16 | . | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
+| T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
 
 ## §B
 | id | date | cause | fix |
