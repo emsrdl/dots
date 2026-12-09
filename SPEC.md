@@ -95,7 +95,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T16 | x | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
 | T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
 | T18 | x | `dots unlink --copy` (materialize links as regular files) | I.cli, V1, V6, V18 |
-| T19 | . | `~/.files` (stow world, branch `main`): `scripts/unstow.sh [--dry] [--copy]`, tool-agnostic (any link into the repo) | V6, V18 |
+| T19 | x | `~/.files` (stow world, branch `main`): `scripts/unstow.sh [--dry] [--copy]`, tool-agnostic (any link into the repo) | V6, V18 |
 
 ## §B
 | id | date | cause | fix |
