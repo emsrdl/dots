@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Guide and reference
+    url: https://github.com/emsrdl/dots/tree/main/docs
+    about: Getting started, all commands, dots.toml, setup scripts.
