@@ -1,0 +1,19 @@
+[profiles.base]
+when = "always"
+modules = ["base"]
+
+[profiles.debian]
+when = { os = "linux", has_cmd = "apt-get" }
+installs = ["debian"]
+
+[profiles.arch]
+when = { os = "linux", has_cmd = "pacman" }
+installs = ["arch"]
+
+[installs.debian]
+apt = ["tmux", "bogus-pkg-dots-test"]
+mise = ["fzf"]
+
+[installs.arch]
+pacman = ["tmux", "bogus-pkg-dots-test"]
+mise = ["fzf"]
