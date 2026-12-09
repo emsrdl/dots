@@ -18,6 +18,7 @@ jobs:
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
+      sha: ${{ steps.rp.outputs.sha }}
       version: ${{ steps.rp.outputs.version }}
     steps:
       # Release PRs opened with the default workflow token would never trigger CI,
@@ -62,9 +63,10 @@ jobs:
     env:
       TAG: ${{ needs.release-please.outputs.tag }}
     steps:
+      # The release is still a draft, so its tag doesn't exist yet: build the commit.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.release-please.outputs.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -89,7 +91,7 @@ jobs:
           path: dist/*.tar.gz
 
   publish:
-    name: Attach binaries
+    name: Attach binaries and publish
     needs: [release-please, build]
     runs-on: ubuntu-latest
     permissions:
@@ -100,7 +102,8 @@ jobs:
           path: dist
           pattern: dist-*
           merge-multiple: true
-      - name: Upload to the release
+      # Releases are immutable once published: attach everything to the draft first.
+      - name: Upload to the draft and publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-please.outputs.tag }}
@@ -108,6 +111,7 @@ jobs:
           cd dist
           sha256sum dots-*.tar.gz > SHA256SUMS
           gh release upload "${TAG}" dots-*.tar.gz SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber
+          gh release edit "${TAG}" --draft=false --repo "${GITHUB_REPOSITORY}"
 
   homebrew:
     name: Update Homebrew tap
@@ -122,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ needs.release-please.outputs.sha }}
           persist-credentials: false
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

@@ -8,5 +8,6 @@
       "release-type": "rust",
       "package-name": "dots"
     }
-  }
+  },
+  "draft": true
 }
