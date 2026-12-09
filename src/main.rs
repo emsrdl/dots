@@ -1,3 +1,7 @@
+// Modules are wired into the CLI in T7; until then most helpers are unused.
+#[allow(dead_code)]
+mod util;
+
 fn main() {
     println!("dots — see SPEC.md");
 }
