@@ -113,7 +113,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T27 | x | One job per file: `main.rs` CLI + dispatch, `commands.rs` command logic, `config.rs` machine config, `state.rs` link state + backups, `util::write_atomic`, `Git::mv`, setup template beside the setup protocol in `install.rs` | V12 |
 | T28 | x | Warn about setup scripts without a module/install of that name | I.setup |
 | T29 | x | Release pipeline: release-please (Conventional Commits → release PR → tag + GitHub release), 4 targets attached, Homebrew formula pushed to `emsrdl/homebrew-tap` (`.github/scripts/formula.sh`, rendered in CI), PR title check | I.cli |
-| T30 | . | Repo settings (owner): `HOMEBREW_TAP_TOKEN` secret (fine-grained, `emsrdl/homebrew-tap` contents read/write); squash commit title = PR title; `protect-main` requires PR + `Check (ubuntu-latest)`, `Check (macos-latest)`, `Conventional PR title`; optional `RELEASE_PLEASE_TOKEN` | — |
+| T30 | . | Repo settings (owner): `HOMEBREW_TAP_TOKEN` secret (fine-grained, `emsrdl/homebrew-tap` contents read/write); squash commit title = PR title; `protect-main` requires PR + `Check (ubuntu-latest)`, `Check (macos-latest)`, `Conventional PR title`; required `RELEASE_PLEASE_TOKEN` (fine-grained, `emsrdl/dots` contents + pull requests read/write) so release PRs trigger CI; the release workflow fails without it | — |
 | T31 | . | First release `v0.1.0` (merge the first release PR) | — |
 
 ## §B

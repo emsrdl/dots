@@ -176,6 +176,8 @@ Releases are automatic ([release-please](https://github.com/googleapis/release-p
 2. After the merge, the release bot keeps a release PR open with the next version in `Cargo.toml` and the new `CHANGELOG.md` entries.
 3. Merging the release PR tags `vX.Y.Z`, creates the GitHub release, attaches binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64), and updates the Homebrew formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
 
+Repository secrets used by the release workflow: `RELEASE_PLEASE_TOKEN` (fine-grained token for this repo, Contents + Pull requests read/write, so release PRs run CI) and `HOMEBREW_TAP_TOKEN` (fine-grained token for `emsrdl/homebrew-tap`, Contents read/write).
+
 ## License
 
 MIT

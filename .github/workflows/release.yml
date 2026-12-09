@@ -20,11 +20,20 @@ jobs:
       tag: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.version }}
     steps:
+      # Release PRs opened with the default workflow token would never trigger CI,
+      # so required checks could not pass. Fail loudly instead of falling back.
+      - name: Require RELEASE_PLEASE_TOKEN
+        env:
+          TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::secret RELEASE_PLEASE_TOKEN is missing (fine-grained token for emsrdl/dots: Contents + Pull requests read/write)"
+            exit 1
+          fi
       - uses: googleapis/release-please-action@v4
         id: rp
         with:
-          # Optional PAT so CI also runs on the release PR; falls back to the workflow token.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
