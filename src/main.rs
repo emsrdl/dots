@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 mod manifest;
 #[allow(dead_code)]
+mod state;
+#[allow(dead_code)]
 mod util;
 
 fn main() {
