@@ -19,13 +19,14 @@ pub fn home() -> Result<PathBuf> {
     Ok(h)
 }
 
-/// `~/.local/state/dots` — machine-local, never inside the synced repo.
+/// Tool-managed, machine-local; never inside the synced repo.
 pub fn state_dir(home: &Path) -> PathBuf {
     home.join(".local/state/dots")
 }
 
+/// User-edited machine config.
 pub fn config_path(home: &Path) -> PathBuf {
-    state_dir(home).join("config.toml")
+    home.join(".config/dots/config.toml")
 }
 
 pub fn state_path(home: &Path) -> PathBuf {
@@ -92,7 +93,7 @@ impl Os {
     }
 }
 
-/// Locate an executable on `PATH`; for `brew`, also the standard Homebrew prefixes.
+/// Locate an executable on `PATH`, plus standard install locations of brew and mise.
 pub fn find_cmd(name: &str) -> Option<PathBuf> {
     if let Some(path) = env::var_os("PATH") {
         for dir in env::split_paths(&path) {
@@ -102,15 +103,18 @@ pub fn find_cmd(name: &str) -> Option<PathBuf> {
             }
         }
     }
-    if name == "brew" {
-        for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] {
-            let p = PathBuf::from(p);
-            if is_executable(&p) {
-                return Some(p);
-            }
-        }
-    }
-    None
+    let fallbacks: Vec<PathBuf> = match name {
+        "brew" => vec![
+            "/opt/homebrew/bin/brew".into(),
+            "/home/linuxbrew/.linuxbrew/bin/brew".into(),
+            "/usr/local/bin/brew".into(),
+        ],
+        "mise" => home()
+            .map(|h| vec![h.join(".local/bin/mise")])
+            .unwrap_or_default(),
+        _ => vec![],
+    };
+    fallbacks.into_iter().find(|p| is_executable(p))
 }
 
 pub fn has_cmd(name: &str) -> bool {
@@ -350,10 +354,7 @@ mod tests {
     #[test]
     fn state_paths_from_home() {
         let h = Path::new("/h");
-        assert_eq!(
-            config_path(h),
-            PathBuf::from("/h/.local/state/dots/config.toml")
-        );
+        assert_eq!(config_path(h), PathBuf::from("/h/.config/dots/config.toml"));
         assert_eq!(
             state_path(h),
             PathBuf::from("/h/.local/state/dots/state.toml")

@@ -19,7 +19,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 ## §I
 
 ### I.manifest (`<repo>/dots.toml`)
-- `ignore?: [str]` — extra globs (matched against full relative path or any component); built-in always: `.git`, `.DS_Store`.
+- `ignore?: [str]` — extra globs (matched against full relative path or any component); built-in always: `.git`, `.gitkeep`, `.DS_Store`.
 - `[profiles.<name>]`: `when?: "always" | { os?: str|[str], has_cmd?: str|[str] }`, `modules?: [str]`, `installs?: [str]`. `when` only pre-selects profiles during `dots init`.
 - `[modules.<name>]` (optional; folder `<repo>/<name>/` is the module): `brew?`, `pacman?`, `apt?`, `mise?: [str]`. `brew` entry `cask:<x>` = cask `<x>`.
 - `[installs.<name>]`: same package keys; no folder.
@@ -62,13 +62,13 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V5: Diverging regular files show native unified diff (`similar`, colored on TTY, binary-safe); `[a]dopt` atomically updates repo file then atomically replaces target with symlink; `[r]estore` backs up target to `~/.local/state/dots/backups/<ts>/<rel>` before atomic symlink replacement; `[s]kip` leaves target untouched and excludes it from `managed_links`. Uppercase `A`/`R`/`S` apply adopt/restore/skip to all remaining conflicts.
 - V6: Ownership check resolves symlink targets lexically (handling dangling links and macOS `/var` → `/private/var` canonicalization) so `dots` detects and normalizes existing relative Stow symlinks into `<repo>` and never deletes foreign symlinks or non-owned regular files during unlink.
 - V7: Unlinking (module deactivation, profile switch, deleted repo file, `dots unlink`) removes stale owned symlinks tracked in `state.toml` (plus files of every inactive module referenced by any profile on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`.
-- V8: Ignore matching skips files/dirs matching either full relative path or any path component from built-in (`.git`, `.DS_Store`) or manifest `ignore` globs without descending into ignored directories.
+- V8: Ignore matching skips files/dirs matching either full relative path or any path component from built-in (`.git`, `.gitkeep`, `.DS_Store`) or manifest `ignore` globs without descending into ignored directories.
 - V9: `config.toml` and `state.toml` writes are atomic (temp file in same dir + `rename`); dots writes `config.toml` only during `init`.
 - V10: `dots install` deduplicates packages in profile order; skips missing managers with a note; `brew` + `cask:` → `brew bundle --file=-` (casks macOS-only); `apt-get update` precedes apt installs; failed `pacman`/`apt`/`mise` batch → retry per package, report each failure; a failed step never stops later steps, overall exit ≠ 0.
 - V11: `dots add` refuses paths outside `$HOME`, already-managed links, external symlinks, existing repo collisions, and non-interactive suspicious files without `--force`.
 - V12: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` exit 0.
 - V13: Read-only paths (`dots status`, every `--dry`) leave `<repo>/.git` byte-identical; ∀ `git` invocation from `src/git.rs` ! env `GIT_OPTIONAL_LOCKS=0` (⊥ index refresh writes).
-- V14: `Manifest::load` rejects before any action: profile `modules` entry without dir `<repo>/<name>/`, profile `installs` entry without `[installs.<name>]`, `[modules.<name>]` without dir, `[installs.<name>]` with a dir of the same name, reserved/invalid names, unknown `os`, unknown keys, bad globs.
+- V14: `Manifest::load` rejects before any action: profile `installs` entry without `[installs.<name>]`, `[installs.<name>]` with a dir of the same name, reserved/invalid names, unknown `os`, unknown keys, bad globs. A missing module folder is only a link warning (git drops empty dirs).
 - V15: Only `dots init` evaluates `when`. Every other command uses `config.toml` profiles verbatim; unknown profile → error listing available profiles; missing config → error pointing to `dots init`.
 - V16: Setup script protocol: `check` passes → skip (`ok`); else `apply`; with `check`, `check` must pass after `apply` (`applied`) or the script is `failed`; no `apply` → `failed`. Scripts run after all packages, in profile order. `--dry` executes nothing (not even `check`).
 - V17: `installs = false` → `init` and `sync --install` skip packages + setup scripts; explicit `dots install` still runs, with a notice.
@@ -85,12 +85,12 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T7 | x | Wire `src/main.rs` (`clap` CLI for default sync, `sync`, `link`, `install`, `status`, `init`, `config`, `add`, `unlink`) | I.cli, V1, V12 |
 | T8 | x | Add unit & integration test suite (`tests/` with `tempfile` isolated `HOME`) covering V1–V11 | V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12 |
 | T9 | x | Read-only smoke test against real `~/.files` (`dots --dir ~/.files status`, `dots --dir ~/.files link --dry`) | V1, V6, V8 |
-| T10 | . | Manifest v2 in `src/manifest.rs`: profiles/modules/installs schema, `when` suggestion, repo validation, built-in ignores, greenfield + inferred templates | I.manifest, V8, V14 |
-| T11 | . | Machine config at `~/.config/dots/config.toml` in `src/state.rs`: load/validate/render-once, `select` profiles → active modules/installs | I.config, V9, V15 |
-| T12 | . | Linker on selected modules (no `when`), `add` requires active module | I.cli, V2, V6, V7, V8, V11 |
-| T13 | . | `src/install.rs` v2: `cask:`, `apt-get update`, per-package retry, `mise`, setup-script protocol, injectable runner | I.manifest, I.setup, V1, V10, V16, V17 |
-| T14 | . | CLI v2 in `src/main.rs`: init flow, `config`/`config edit`, `add-setup`, `sync --install`, status | I.cli, V1, V15, V17 |
-| T15 | . | Update unit + integration tests for v2 (V14–V17 named tests) | V1–V17 |
+| T10 | x | Manifest v2 in `src/manifest.rs`: profiles/modules/installs schema, `when` suggestion, repo validation, built-in ignores, greenfield + inferred templates | I.manifest, V8, V14 |
+| T11 | x | Machine config at `~/.config/dots/config.toml` in `src/state.rs`: load/validate/render-once, `select` profiles → active modules/installs | I.config, V9, V15 |
+| T12 | x | Linker on selected modules (no `when`), `add` requires active module | I.cli, V2, V6, V7, V8, V11 |
+| T13 | x | `src/install.rs` v2: `cask:`, `apt-get update`, per-package retry, `mise`, setup-script protocol, injectable runner | I.manifest, I.setup, V1, V10, V16, V17 |
+| T14 | x | CLI v2 in `src/main.rs`: init flow, `config`/`config edit`, `add-setup`, `sync --install`, status | I.cli, V1, V15, V17 |
+| T15 | x | Update unit + integration tests for v2 (V14–V17 named tests) | V1–V17 |
 | T16 | . | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
 | T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
 
@@ -99,3 +99,4 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | --- | --- | --- | --- |
 | B1 | 2026-12-09 | `git status` during `--dry`/`status` rewrote racily-clean `.git/index` (timing-dependent) → V1 broken | V13 |
 | B2 | 2026-12-09 | clap `args_conflicts_with_subcommands` also rejected global `--dir` before a subcommand (`dots --dir X status`) → I.cli broken | I.cli (test `global_dir_flag_works_with_subcommands`) |
+| B3 | 2026-12-09 | V14 rejected a manifest whose module folder was missing; git drops empty dirs, so a fresh clone of a valid repo failed `dots init` | V14 (missing module folder → warning; test `sync_pushes_and_second_machine_clones`, `v14_invalid_manifest_is_rejected_before_any_action`) |

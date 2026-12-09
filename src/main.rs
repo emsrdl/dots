@@ -8,14 +8,14 @@ mod util;
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::git::Git;
 use crate::linker::{Io, LinkOpts, Linker, OnConflict};
-use crate::manifest::{Ctx, MANIFEST, Manifest};
+use crate::manifest::{MANIFEST, Manifest, SETUP_DIR, Selection};
 use crate::state::Config;
 use crate::util::Os;
 
@@ -23,10 +23,10 @@ use crate::util::Os;
 #[command(
     name = "dots",
     version,
-    about = "Dotfiles via file-level symlinks, OS/profile modules, and 1-command git sync"
+    about = "Dotfiles via file-level symlinks, profiles, installs, and 1-command git sync"
 )]
 struct Cli {
-    /// Dotfiles repo (default: machine config `repo`, else ~/.files)
+    /// Dotfiles repo (default: `repo` from the machine config)
     #[arg(long, global = true, value_name = "PATH")]
     dir: Option<PathBuf>,
 
@@ -48,27 +48,27 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
         on_conflict: ConflictArg,
     },
-    /// Run active modules' install blocks
+    /// Install packages and run setup scripts of this machine's profiles
     Install {
         #[command(flatten)]
         dry: Dry,
     },
-    /// Read-only overview of repo, modules, links, and git
+    /// Read-only overview of config, profiles, links, and git
     Status,
-    /// Set up a machine: clone <url>, adopt an existing dir, or start fresh
+    /// Set up this machine: clone <url>, adopt an existing repo, or start fresh
     Init {
         url: Option<String>,
-        /// Active profile (repeatable)
-        #[arg(long = "profile", value_name = "P")]
+        /// Profile for this machine (repeatable; default: suggested by `when`)
+        #[arg(long = "profile", value_name = "NAME")]
         profiles: Vec<String>,
-        /// Run installs during daily sync on this machine
+        /// Only link and sync on this machine; never install
         #[arg(long)]
-        sync_install: bool,
-        /// Run install blocks after linking
-        #[arg(long)]
-        install: bool,
+        no_install: bool,
+        /// Accept suggestions without asking
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
-    /// View or change machine config (~/.local/state/dots/config.toml)
+    /// Show the machine config (`dots config edit` opens it in $EDITOR)
     Config {
         #[command(subcommand)]
         action: Option<ConfigCmd>,
@@ -82,6 +82,8 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Create setup/<name>.sh for a module or install
+    AddSetup { name: String },
     /// Remove all dots-managed symlinks
     Unlink {
         #[command(flatten)]
@@ -91,18 +93,8 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum ConfigCmd {
-    Show,
-    /// Comma-separated list, e.g. `full,work`
-    SetProfiles {
-        csv: String,
-    },
-    SetSyncInstall {
-        #[arg(action = clap::ArgAction::Set)]
-        value: bool,
-    },
-    SetRepo {
-        path: PathBuf,
-    },
+    /// Open the machine config in $VISUAL / $EDITOR, then validate it
+    Edit,
 }
 
 #[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
@@ -119,12 +111,9 @@ struct SyncArgs {
     /// Push without asking
     #[arg(short = 'y', long)]
     yes: bool,
-    /// Run install blocks
-    #[arg(long, conflicts_with = "no_install")]
-    install: bool,
-    /// Skip install blocks even if `sync_install = true`
+    /// Also install packages and run setup scripts
     #[arg(long)]
-    no_install: bool,
+    install: bool,
     /// Commit message
     #[arg(short, long)]
     message: Option<String>,
@@ -152,16 +141,24 @@ impl From<ConflictArg> for OnConflict {
     }
 }
 
+/// A machine set up with `dots init`: config + repo + its resolved profiles.
 struct App {
     home: PathBuf,
     cfg: Config,
     repo: PathBuf,
 }
 
+fn no_config(home: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "this machine is not set up yet ({} missing); run `dots init`",
+        util::config_path(home).display()
+    )
+}
+
 impl App {
-    fn new(dir: Option<&Path>) -> Result<App> {
+    fn load(dir: Option<&Path>) -> Result<App> {
         let home = util::home()?;
-        let cfg = Config::load(&home)?;
+        let cfg = Config::load(&home)?.ok_or_else(|| no_config(&home))?;
         let repo = match dir {
             Some(d) => util::expand_path(d, &home)?,
             None => cfg.repo.clone(),
@@ -171,23 +168,22 @@ impl App {
 
     fn manifest(&self) -> Result<Manifest> {
         if !self.repo.join(MANIFEST).is_file() {
-            bail!(
-                "no {MANIFEST} in {} — run `dots init` first (or pass --dir)",
-                self.repo.display()
-            );
+            bail!("no {MANIFEST} in {}", self.repo.display());
         }
         Manifest::load(&self.repo)
     }
 
-    fn ctx(&self) -> Ctx<'_> {
-        Ctx {
-            os: Os::current(),
-            profiles: &self.cfg.profiles,
-            has_cmd: &util::has_cmd,
-        }
+    /// V15: profiles come from the config verbatim.
+    fn selection(&self, m: &Manifest) -> Result<Selection> {
+        m.select(&self.cfg.profiles).with_context(|| {
+            format!(
+                "in {} (edit with `dots config edit`)",
+                util::config_path(&self.home).display()
+            )
+        })
     }
 
-    fn link(&self, m: &Manifest, opts: LinkOpts) -> Result<linker::Counts> {
+    fn link(&self, m: &Manifest, sel: &Selection, opts: LinkOpts) -> Result<linker::Counts> {
         let stdin = io::stdin();
         let mut input = stdin.lock();
         let mut out = io::stdout();
@@ -196,18 +192,17 @@ impl App {
             input: &mut input,
             out: &mut out,
         };
-        Linker::new(&self.home, &self.repo, m).link(&self.ctx(), opts, &mut io)
+        Linker::new(&self.home, &self.repo, m, &sel.modules).link(opts, &mut io)
     }
 
-    fn install(&self, m: &Manifest, dry: bool) -> Result<()> {
-        let ctx = self.ctx();
-        let modules: Vec<_> = m.active(&ctx).into_iter().map(|(_, m)| m).collect();
-        let plan = install::Plan::collect(modules);
+    fn install(&self, m: &Manifest, sel: &Selection, dry: bool) -> Result<()> {
+        let plan = install::Plan::collect(m, sel, &self.repo);
         install::run(
             &plan,
             &install::Env::real(),
             &self.repo,
             dry,
+            &mut install::RealRunner,
             &mut io::stdout(),
         )
     }
@@ -217,12 +212,31 @@ fn heading(s: &str) {
     println!("{}", util::bold(&util::cyan(&format!("==> {s}"))));
 }
 
-fn confirm(question: &str) -> Result<bool> {
-    print!("{question} [y/N] ");
-    io::stdout().flush()?;
+fn note(s: &str) {
+    println!("{} {s}", util::yellow("note:"));
+}
+
+fn read_line() -> Result<String> {
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
-    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+    Ok(line.trim().to_string())
+}
+
+fn confirm(question: &str, default_yes: bool) -> Result<bool> {
+    print!("{question} [{}] ", if default_yes { "Y/n" } else { "y/N" });
+    io::stdout().flush()?;
+    Ok(match read_line()?.as_str() {
+        "" => default_yes,
+        a => matches!(a, "y" | "Y" | "yes"),
+    })
+}
+
+fn csv(s: &str) -> Vec<String> {
+    s.split([',', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 // ---------------------------------------------------------------- commands
@@ -231,13 +245,6 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
     let dry = a.dry.dry;
     let git = Git::new(&app.repo);
     let is_repo = git.is_repo();
-    let do_install = if a.install {
-        true
-    } else if a.no_install {
-        false
-    } else {
-        app.cfg.sync_install
-    };
 
     heading("pull");
     if !is_repo {
@@ -252,18 +259,24 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
 
     // Load after pull: the manifest may have changed upstream.
     let m = app.manifest()?;
+    let sel = app.selection(&m)?;
     heading("link");
     app.link(
         &m,
+        &sel,
         LinkOpts {
             dry,
             on_conflict: a.on_conflict.into(),
         },
     )?;
 
-    if do_install {
+    if a.install {
         heading("install");
-        app.install(&m, dry)?;
+        if app.cfg.installs {
+            app.install(&m, &sel, dry)?;
+        } else {
+            note("installs = false on this machine; skipping (`dots install` runs anyway)");
+        }
     }
 
     if !is_repo {
@@ -299,7 +312,7 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
     let go = if a.yes {
         true
     } else if util::stdin_is_tty() {
-        confirm("Push?")?
+        confirm("Push?", false)?
     } else {
         println!("  non-interactive; not pushing (use -y)");
         false
@@ -310,206 +323,214 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
     Ok(())
 }
 
+fn cmd_install(app: &App, dry: bool) -> Result<()> {
+    if !app.cfg.installs {
+        note("installs = false on this machine; running because you asked");
+    }
+    let m = app.manifest()?;
+    let sel = app.selection(&m)?;
+    app.install(&m, &sel, dry)
+}
+
+fn list(v: &[String]) -> String {
+    if v.is_empty() {
+        util::dim("none")
+    } else {
+        v.join(", ")
+    }
+}
+
 fn cmd_status(app: &App) -> Result<()> {
-    let ctx = app.ctx();
-    println!("{} {}", util::bold("repo:    "), app.repo.display());
-    println!("{} {}", util::bold("os:      "), ctx.os.name());
-    println!(
-        "{} {}",
-        util::bold("profiles:"),
-        app.cfg.profiles.join(", ")
+    let row = |k: &str, v: &str| println!("{} {v}", util::bold(&format!("{k:<9}")));
+    row(
+        "config:",
+        &util::config_path(&app.home).display().to_string(),
     );
-    println!(
-        "{} {}",
-        util::bold("install: "),
-        if app.cfg.sync_install {
-            "during sync"
+    row("repo:", &app.repo.display().to_string());
+    row("os:", Os::current().name());
+    row("profiles:", &list(&app.cfg.profiles));
+    row(
+        "mode:",
+        if app.cfg.installs {
+            "links + installs"
         } else {
-            "manual (dots install / --install)"
-        }
+            "links only (installs = false)"
+        },
     );
     let m = app.manifest()?;
-    let active: Vec<&str> = m.active(&ctx).iter().map(|(n, _)| *n).collect();
-    let inactive: Vec<&str> = m
-        .modules
-        .keys()
-        .map(String::as_str)
-        .filter(|n| !active.contains(n))
+    let sel = app.selection(&m)?;
+    row("modules:", &util::green(&list(&sel.modules)));
+    row("installs:", &list(&sel.installs));
+    let scripts: Vec<String> = install::Plan::collect(&m, &sel, &app.repo)
+        .scripts
+        .iter()
+        .map(|p| p.strip_prefix(&app.repo).unwrap_or(p).display().to_string())
         .collect();
-    println!(
-        "{} {}",
-        util::bold("active:  "),
-        util::green(&active.join(", "))
-    );
-    println!(
-        "{} {}",
-        util::bold("inactive:"),
-        util::dim(&inactive.join(", "))
-    );
+    row("setup:", &list(&scripts));
 
     let st = state::State::load(&app.home)?;
-    let l = Linker::new(&app.home, &app.repo, &m);
-    let plan = l.plan(&ctx, &st)?;
-    println!("{} {}", util::bold("links:   "), plan.counts());
-    let mut out = io::stdout();
-    l.report(&plan, true, &mut out)?;
+    let l = Linker::new(&app.home, &app.repo, &m, &sel.modules);
+    let plan = l.plan(&st)?;
+    row("links:", &plan.counts().to_string());
+    l.report(&plan, true, &mut io::stdout())?;
 
     let git = Git::new(&app.repo);
     if git.is_repo() {
         let branch = git.branch().unwrap_or_else(|| "(detached)".into());
         let up = git.upstream().unwrap_or_else(|| "no upstream".into());
-        println!(
-            "{} {branch} → {up}, {} ahead",
-            util::bold("git:     "),
-            git.ahead()?
-        );
+        row("git:", &format!("{branch} → {up}, {} ahead", git.ahead()?));
         let s = git.status_short()?;
         if !s.trim().is_empty() {
             print!("{s}");
         }
     } else {
-        println!("{} not a git repo", util::bold("git:     "));
+        row("git:", "not a git repo");
     }
     Ok(())
-}
-
-fn save_config(app: &App, profiles: &[String], sync_install: bool) -> Result<Config> {
-    let mut cfg = app.cfg.clone();
-    cfg.repo = app.repo.clone();
-    if !profiles.is_empty() {
-        cfg.profiles = profiles.to_vec();
-    }
-    if sync_install {
-        cfg.sync_install = true;
-    }
-    cfg.save(&app.home)?;
-    println!(
-        "wrote {} (repo {}, profiles {})",
-        util::config_path(&app.home).display(),
-        cfg.repo.display(),
-        cfg.profiles.join(",")
-    );
-    Ok(cfg)
 }
 
 fn cmd_init(
-    app: App,
+    dir: Option<&Path>,
     url: Option<&str>,
-    profiles: &[String],
-    sync_install: bool,
-    do_install: bool,
+    flag_profiles: &[String],
+    no_install: bool,
+    yes: bool,
 ) -> Result<()> {
-    let repo = app.repo.clone();
-    let exists = repo.exists();
+    let home = util::home()?;
+    let cfg_path = util::config_path(&home);
+    if cfg_path.exists() {
+        bail!(
+            "this machine is already set up ({}); change it with `dots config edit`",
+            cfg_path.display()
+        );
+    }
+    let repo = match dir {
+        Some(d) => util::expand_path(d, &home)?,
+        None => util::default_repo(&home),
+    };
 
     if let Some(url) = url {
-        if exists && fs::read_dir(&repo)?.next().is_some() {
+        if repo.exists() && fs::read_dir(&repo)?.next().is_some() {
             bail!("{} already exists and is not empty", repo.display());
         }
         git::clone(url, &repo)?;
-        if !repo.join(MANIFEST).exists() {
-            let (src, names) = manifest::infer_manifest(&repo)?;
-            state::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
-            println!(
-                "no {MANIFEST} in clone; inferred modules: {}",
-                names.join(", ")
-            );
-        }
-        let cfg = save_config(&app, profiles, sync_install)?;
-        let app = App { cfg, ..app };
-        let m = app.manifest()?;
-        heading("link");
-        app.link(&m, LinkOpts::default())?;
-        if do_install {
-            heading("install");
-            app.install(&m, false)?;
-        }
+    } else if !repo.exists() {
+        fs::create_dir_all(repo.join("base"))?;
+        Git::new(&repo).init()?;
+        fs::write(repo.join("base/.gitkeep"), "")?;
+        fs::write(repo.join(MANIFEST), manifest::greenfield_manifest())?;
+        fs::write(repo.join("README.md"), manifest::starter_readme())?;
+        println!(
+            "created {} (git, base/, {MANIFEST}, README.md)",
+            repo.display()
+        );
+    } else if !repo.is_dir() {
+        bail!("{} exists and is not a directory", repo.display());
+    }
+
+    if !repo.join(MANIFEST).exists() {
+        let (src, names) = manifest::infer_manifest(&repo)?;
+        state::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
+        println!(
+            "wrote {} with one profile per folder: {}",
+            repo.join(MANIFEST).display(),
+            names.join(", ")
+        );
+        println!("review it, then run `dots init` again");
         return Ok(());
     }
 
-    if exists {
-        if !repo.is_dir() {
-            bail!("{} exists and is not a directory", repo.display());
+    let m = Manifest::load(&repo)?;
+    let interactive = util::stdin_is_tty() && !yes;
+    let mut profiles = if flag_profiles.is_empty() {
+        m.suggest(Os::current(), &util::has_cmd)
+    } else {
+        flag_profiles.to_vec()
+    };
+    if interactive && flag_profiles.is_empty() {
+        println!("available profiles: {}", m.profile_names());
+        print!("profiles for this machine [{}]: ", profiles.join(", "));
+        io::stdout().flush()?;
+        let answer = read_line()?;
+        if !answer.is_empty() {
+            profiles = csv(&answer);
         }
-        if repo.join(MANIFEST).exists() {
-            println!("{} already has {MANIFEST}", repo.display());
-        } else {
-            let (src, names) = manifest::infer_manifest(&repo)?;
-            state::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
-            println!(
-                "wrote {} with modules: {}",
-                repo.join(MANIFEST).display(),
-                names.join(", ")
-            );
-        }
-        save_config(&app, profiles, sync_install)?;
-        println!("next: review {MANIFEST}, then `dots status` and `dots link`");
-        return Ok(());
     }
+    let sel = m.select(&profiles)?;
+    let installs = if no_install {
+        false
+    } else if interactive {
+        confirm(
+            "Install packages and run setup scripts on this machine?",
+            true,
+        )?
+    } else {
+        true
+    };
 
-    // Greenfield.
-    fs::create_dir_all(repo.join("base"))?;
-    Git::new(&repo).init()?;
-    fs::write(repo.join("base/.gitkeep"), "")?;
-    fs::write(repo.join(MANIFEST), manifest::greenfield_manifest())?;
-    fs::write(repo.join("README.md"), manifest::starter_readme())?;
-    println!(
-        "created {} (git, base/, {MANIFEST}, README.md)",
-        repo.display()
-    );
-    save_config(&app, profiles, sync_install)?;
-    println!("next: dots add ~/.config/<app> --module base");
-    if do_install {
-        let m = app.manifest()?;
-        app.install(&m, false)?;
+    let app = App {
+        home: home.clone(),
+        cfg: Config {
+            repo: repo.clone(),
+            profiles,
+            installs,
+        },
+        repo,
+    };
+    app.cfg.write(&home)?;
+    println!("wrote {}", cfg_path.display());
+
+    heading("link");
+    app.link(&m, &sel, LinkOpts::default())?;
+    if installs {
+        heading("install");
+        app.install(&m, &sel, false)?;
     }
     Ok(())
 }
 
-fn cmd_config(mut app: App, action: Option<ConfigCmd>) -> Result<()> {
-    let path = util::config_path(&app.home);
-    match action.unwrap_or(ConfigCmd::Show) {
-        ConfigCmd::Show => {
-            let exists = path.exists();
-            println!(
-                "# {}{}",
-                path.display(),
-                if exists {
-                    ""
-                } else {
-                    " (not written yet; defaults)"
-                }
-            );
-            print!("{}", toml::to_string(&app.cfg)?);
-            return Ok(());
-        }
-        ConfigCmd::SetProfiles { csv } => {
-            app.cfg.profiles = csv
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-        ConfigCmd::SetSyncInstall { value } => app.cfg.sync_install = value,
-        ConfigCmd::SetRepo { path: p } => {
-            let p = util::expand_path(&p, &app.home)?;
-            if !p.join(MANIFEST).is_file() {
-                eprintln!(
-                    "{} {} has no {MANIFEST}",
-                    util::yellow("warning:"),
-                    p.display()
-                );
-            }
-            app.cfg.repo = p;
+fn validate_config(app: &App) -> Result<()> {
+    let m = app.manifest()?;
+    app.selection(&m)?;
+    Ok(())
+}
+
+fn cmd_config(action: Option<ConfigCmd>) -> Result<()> {
+    let home = util::home()?;
+    let path = util::config_path(&home);
+    if !path.exists() {
+        return Err(no_config(&home));
+    }
+    if let Some(ConfigCmd::Edit) = action {
+        let editor = std::env::var("VISUAL")
+            .or_else(|_| std::env::var("EDITOR"))
+            .unwrap_or_else(|_| "vi".into());
+        let st = Command::new("sh")
+            .arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(&path)
+            .status()
+            .with_context(|| format!("starting {editor}"))?;
+        if !st.success() {
+            bail!("{editor} exited with {st}");
         }
     }
-    app.cfg.save(&app.home)?;
-    print!("{}", toml::to_string(&app.cfg)?);
+    println!("{}", util::dim(&format!("# {}", path.display())));
+    print!("{}", fs::read_to_string(&path)?);
+    let app = App::load(None)?;
+    if let Ok(m) = app.manifest() {
+        let names = m.profile_names();
+        println!("{}", util::dim(&format!("# available profiles: {names}")));
+    }
+    validate_config(&app)?;
+    println!("{}", util::green("config ok"));
     Ok(())
 }
 
 fn cmd_add(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
     let m = app.manifest()?;
+    let sel = app.selection(&m)?;
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = io::stdout();
@@ -520,7 +541,40 @@ fn cmd_add(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
     };
     // Relative paths resolve against cwd (like any CLI), `~` against $HOME.
     let abs = util::expand_path(path, &app.home).context("resolving path")?;
-    Linker::new(&app.home, &app.repo, &m).add(&app.ctx(), &abs, module, force, &mut io)
+    Linker::new(&app.home, &app.repo, &m, &sel.modules).add(&abs, module, force, &mut io)
+}
+
+const SETUP_TEMPLATE: &str = r#"#!/usr/bin/env bash
+# Run by `dots install`. Optional check(): exit 0 when already set up (apply is
+# then skipped); after apply, check must pass.
+
+apply() {
+  :
+}
+
+# check() {
+#   true
+# }
+"#;
+
+fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
+    let m = app.manifest()?;
+    if !m.is_unit(name) {
+        let mut known: Vec<&str> = m.all_modules().into_iter().collect();
+        known.extend(m.installs.keys().map(String::as_str));
+        bail!(
+            "`{name}` is neither a module nor an install in {MANIFEST} (known: {})",
+            known.join(", ")
+        );
+    }
+    let path = app.repo.join(SETUP_DIR).join(format!("{name}.sh"));
+    if path.exists() {
+        bail!("{} already exists", path.display());
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&path, SETUP_TEMPLATE)?;
+    println!("created {}", path.display());
+    Ok(())
 }
 
 fn run() -> Result<()> {
@@ -531,14 +585,24 @@ fn run() -> Result<()> {
             "-y/-m/--dry/--install/--on-conflict before a subcommand only apply to sync; put them after the subcommand"
         );
     }
-    let app = App::new(cli.dir.as_deref())?;
+    let dir = cli.dir.as_deref();
     match cli.cmd {
-        None => cmd_sync(&app, &cli.sync),
-        Some(Cmd::Sync(a)) => cmd_sync(&app, &a),
+        Some(Cmd::Init {
+            url,
+            profiles,
+            no_install,
+            yes,
+        }) => cmd_init(dir, url.as_deref(), &profiles, no_install, yes),
+        Some(Cmd::Config { action }) => cmd_config(action),
+        None => cmd_sync(&App::load(dir)?, &cli.sync),
+        Some(Cmd::Sync(a)) => cmd_sync(&App::load(dir)?, &a),
         Some(Cmd::Link { dry, on_conflict }) => {
+            let app = App::load(dir)?;
             let m = app.manifest()?;
+            let sel = app.selection(&m)?;
             app.link(
                 &m,
+                &sel,
                 LinkOpts {
                     dry: dry.dry,
                     on_conflict: on_conflict.into(),
@@ -546,26 +610,20 @@ fn run() -> Result<()> {
             )
             .map(|_| ())
         }
-        Some(Cmd::Install { dry }) => {
-            let m = app.manifest()?;
-            app.install(&m, dry.dry)
-        }
-        Some(Cmd::Status) => cmd_status(&app),
-        Some(Cmd::Init {
-            url,
-            profiles,
-            sync_install,
-            install,
-        }) => cmd_init(app, url.as_deref(), &profiles, sync_install, install),
-        Some(Cmd::Config { action }) => cmd_config(app, action),
+        Some(Cmd::Install { dry }) => cmd_install(&App::load(dir)?, dry.dry),
+        Some(Cmd::Status) => cmd_status(&App::load(dir)?),
         Some(Cmd::Add {
             path,
             module,
             force,
-        }) => cmd_add(&app, &path, &module, force),
+        }) => cmd_add(&App::load(dir)?, &path, &module, force),
+        Some(Cmd::AddSetup { name }) => cmd_add_setup(&App::load(dir)?, &name),
         Some(Cmd::Unlink { dry }) => {
+            let app = App::load(dir)?;
             let m = app.manifest()?;
-            let n = Linker::new(&app.home, &app.repo, &m).unlink_all(dry.dry, &mut io::stdout())?;
+            let sel = app.selection(&m)?;
+            let n = Linker::new(&app.home, &app.repo, &m, &sel.modules)
+                .unlink_all(dry.dry, &mut io::stdout())?;
             let verb = if dry.dry { "would remove" } else { "removed" };
             println!("{verb} {n} link(s)");
             Ok(())

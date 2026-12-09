@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use similar::TextDiff;
 
-use crate::manifest::{Ctx, Ignore, MANIFEST, Manifest, Module};
+use crate::manifest::{Ignore, Manifest};
 use crate::state::{self, State};
 use crate::util;
 
@@ -129,6 +129,8 @@ pub struct Linker<'a> {
     home: &'a Path,
     repo: &'a Path,
     manifest: &'a Manifest,
+    active: &'a [String],
+    ignore: Ignore,
     repo_c: PathBuf,
 }
 
@@ -137,11 +139,19 @@ fn tilde(rel: &Path) -> String {
 }
 
 impl<'a> Linker<'a> {
-    pub fn new(home: &'a Path, repo: &'a Path, manifest: &'a Manifest) -> Linker<'a> {
+    /// `active`: modules selected by this machine's profiles.
+    pub fn new(
+        home: &'a Path,
+        repo: &'a Path,
+        manifest: &'a Manifest,
+        active: &'a [String],
+    ) -> Linker<'a> {
         Linker {
             home,
             repo,
             manifest,
+            active,
+            ignore: manifest.ignore(),
             repo_c: util::canonicalize_lossy(repo),
         }
     }
@@ -156,33 +166,33 @@ impl<'a> Linker<'a> {
     }
 
     /// Files of a module, relative to its root. `None` if the dir is missing.
-    fn module_files(&self, name: &str, m: &Module) -> Result<Option<Vec<PathBuf>>> {
-        let root = self.repo.join(m.dir(name));
+    fn module_files(&self, name: &str) -> Result<Option<Vec<PathBuf>>> {
+        let root = self.repo.join(name);
         if !root.is_dir() {
             return Ok(None);
         }
-        let ig = Ignore::new(&self.manifest.ignore, &m.ignore)?;
         let mut out = Vec::new();
-        walk(&root, Path::new(""), &ig, &mut out)?;
+        walk(&root, Path::new(""), &self.ignore, &mut out)?;
         Ok(Some(out))
+    }
+
+    fn inactive(&self) -> Vec<&str> {
+        self.manifest
+            .all_modules()
+            .into_iter()
+            .filter(|m| !self.active.iter().any(|a| a == m))
+            .collect()
     }
 
     // ------------------------------------------------------------ plan
 
-    pub fn plan(&self, ctx: &Ctx, state: &State) -> Result<Plan> {
+    pub fn plan(&self, state: &State) -> Result<Plan> {
         let mut plan = Plan::default();
-        let active: BTreeSet<&str> = self.manifest.active(ctx).iter().map(|(n, _)| *n).collect();
-
         let mut desired: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
-        for (name, m) in &self.manifest.modules {
-            if !active.contains(name.as_str()) {
-                continue;
-            }
-            let Some(files) = self.module_files(name, m)? else {
-                plan.warnings.push(format!(
-                    "module `{name}`: directory `{}` is missing",
-                    m.dir(name)
-                ));
+        for name in self.active {
+            let Some(files) = self.module_files(name)? else {
+                plan.warnings
+                    .push(format!("module `{name}`: folder `{name}/` is missing"));
                 continue;
             };
             for rel in files {
@@ -193,7 +203,7 @@ impl<'a> Linker<'a> {
                     ));
                     continue;
                 }
-                let src = self.repo.join(m.dir(name)).join(&rel);
+                let src = self.repo.join(name).join(&rel);
                 desired.insert(rel, (name.clone(), src));
             }
         }
@@ -218,11 +228,8 @@ impl<'a> Linker<'a> {
             .cloned()
             .collect();
         if state.managed_links.is_empty() {
-            for (name, m) in &self.manifest.modules {
-                if active.contains(name.as_str()) {
-                    continue;
-                }
-                if let Some(files) = self.module_files(name, m)? {
+            for name in self.inactive() {
+                if let Some(files) = self.module_files(name)? {
                     stale.extend(files.into_iter().filter(|r| !desired.contains_key(r)));
                 }
             }
@@ -498,9 +505,9 @@ impl<'a> Linker<'a> {
     }
 
     /// Full reconcile: Plan → (bail on hard errors, V2) → Decide → Apply.
-    pub fn link(&self, ctx: &Ctx, opts: LinkOpts, io: &mut Io) -> Result<Counts> {
+    pub fn link(&self, opts: LinkOpts, io: &mut Io) -> Result<Counts> {
         let mut state = State::load(self.home)?;
-        let plan = self.plan(ctx, &state)?;
+        let plan = self.plan(&state)?;
         let counts = plan.counts();
         self.report(&plan, opts.dry, io.out)?;
         if !plan.errors.is_empty() {
@@ -532,8 +539,8 @@ impl<'a> Linker<'a> {
         let mut state = State::load(self.home)?;
         let mut cands = state.managed_links.clone();
         if cands.is_empty() {
-            for (name, m) in &self.manifest.modules {
-                if let Some(files) = self.module_files(name, m)? {
+            for name in self.manifest.all_modules() {
+                if let Some(files) = self.module_files(name)? {
                     cands.extend(files);
                 }
             }
@@ -565,20 +572,16 @@ impl<'a> Linker<'a> {
 
     // ------------------------------------------------------------ add (V11)
 
-    pub fn add(
-        &self,
-        ctx: &Ctx,
-        path: &Path,
-        module: &str,
-        force: bool,
-        io: &mut Io,
-    ) -> Result<()> {
-        if module.is_empty()
-            || !module
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            bail!("invalid module name `{module}` (use letters, digits, `-`, `_`)");
+    pub fn add(&self, path: &Path, module: &str, force: bool, io: &mut Io) -> Result<()> {
+        if !self.active.iter().any(|a| a == module) {
+            bail!(
+                "module `{module}` is not active on this machine (active: {}); add it to a profile in dots.toml first",
+                if self.active.is_empty() {
+                    "none".to_string()
+                } else {
+                    self.active.join(", ")
+                }
+            );
         }
         let abs = util::expand_path(path, self.home)?;
         let rel = match abs.strip_prefix(self.home) {
@@ -602,16 +605,13 @@ impl<'a> Linker<'a> {
             );
         }
 
-        let declared = self.manifest.modules.get(module);
-        let fallback = Module::default();
-        let m = declared.unwrap_or(&fallback);
-        let mroot = self.repo.join(m.dir(module));
-        let ig = Ignore::new(&self.manifest.ignore, &m.ignore)?;
+        let mroot = self.repo.join(module);
+        let ig = &self.ignore;
 
         let mut files = Vec::new();
         if md.is_dir() {
             let mut all = Vec::new();
-            walk(self.home, &rel, &ig, &mut all)?;
+            walk(self.home, &rel, ig, &mut all)?;
             for r in all {
                 let p = self.home.join(&r);
                 let fmd = fs::symlink_metadata(&p)?;
@@ -664,17 +664,6 @@ impl<'a> Linker<'a> {
             if !matches!(line.trim(), "y" | "Y" | "yes") {
                 bail!("aborted; nothing changed");
             }
-        }
-
-        if declared.is_none() {
-            append_module(self.repo, module)?;
-            writeln!(io.out, "declared [modules.{module}] in {MANIFEST}")?;
-        } else if !m.when.matches(ctx) {
-            writeln!(
-                io.out,
-                "{} module `{module}` is inactive on this machine; its links will be removed on next sync",
-                util::yellow("warning:")
-            )?;
         }
 
         let mut state = State::load(self.home)?;
@@ -769,17 +758,6 @@ fn prune(mut dir: &Path, home: &Path) {
     }
 }
 
-fn append_module(repo: &Path, module: &str) -> Result<()> {
-    let p = repo.join(MANIFEST);
-    let mut s = fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-    if !s.is_empty() && !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s.push_str(&format!("\n[modules.{module}]\n"));
-    Manifest::parse(&s).context("appending module would break dots.toml")?;
-    state::write_atomic(&p, s.as_bytes())
-}
-
 const SUSPICIOUS: &[&str] = &[
     ".env*",
     "hosts.yml",
@@ -793,7 +771,7 @@ const MAX_SIZE: u64 = 1024 * 1024;
 
 fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
     let pats: Vec<String> = SUSPICIOUS.iter().map(|s| s.to_string()).collect();
-    let ig = Ignore::new(&pats, &[])?;
+    let ig = Ignore::new(&pats)?;
     let mut out = Vec::new();
     for rel in files {
         if ig.is_ignored(rel) {
@@ -848,17 +826,13 @@ pub fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::Os;
+    use crate::manifest::MANIFEST;
     use std::os::unix::fs::symlink;
 
     struct T {
         tmp: tempfile::TempDir,
         home: PathBuf,
         repo: PathBuf,
-    }
-
-    fn no_cmd(_: &str) -> bool {
-        false
     }
 
     fn put(p: &Path, s: &str) {
@@ -911,14 +885,9 @@ mod tests {
             input: &str,
             interactive: bool,
         ) -> (Result<Counts>, String) {
-            let m = Manifest::load(&self.repo).unwrap();
-            let profiles: Vec<String> = profiles.iter().map(|s| s.to_string()).collect();
-            let ctx = Ctx {
-                os: Os::current(),
-                profiles: &profiles,
-                has_cmd: &no_cmd,
-            };
-            let l = Linker::new(&self.home, &self.repo, &m);
+            let m = self.manifest();
+            let active = self.active(&m, profiles);
+            let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp = input.as_bytes();
             let mut io = Io {
@@ -926,7 +895,7 @@ mod tests {
                 input: &mut inp,
                 out: &mut out,
             };
-            let r = l.link(&ctx, opts, &mut io);
+            let r = l.link(opts, &mut io);
             (r, String::from_utf8(out).unwrap())
         }
 
@@ -936,14 +905,9 @@ mod tests {
         }
 
         fn add(&self, path: &str, module: &str, force: bool) -> Result<String> {
-            let m = Manifest::load(&self.repo).unwrap();
-            let profiles = vec!["full".to_string()];
-            let ctx = Ctx {
-                os: Os::current(),
-                profiles: &profiles,
-                has_cmd: &no_cmd,
-            };
-            let l = Linker::new(&self.home, &self.repo, &m);
+            let m = self.manifest();
+            let active = self.active(&m, &["full"]);
+            let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp: &[u8] = b"";
             let mut io = Io {
@@ -951,16 +915,25 @@ mod tests {
                 input: &mut inp,
                 out: &mut out,
             };
-            l.add(&ctx, &self.home.join(path), module, force, &mut io)?;
+            l.add(&self.home.join(path), module, force, &mut io)?;
             Ok(String::from_utf8(out).unwrap())
         }
 
         fn state(&self) -> State {
             State::load(&self.home).unwrap()
         }
+
+        fn manifest(&self) -> Manifest {
+            Manifest::parse(&fs::read_to_string(self.repo.join(MANIFEST)).unwrap()).unwrap()
+        }
+
+        fn active(&self, m: &Manifest, profiles: &[&str]) -> Vec<String> {
+            let p: Vec<String> = profiles.iter().map(|s| s.to_string()).collect();
+            m.select(&p).unwrap().modules
+        }
     }
 
-    const BASIC: &str = "[modules.base]\n[modules.extended]\nwhen = { profile = \"full\" }\n";
+    const BASIC: &str = "[profiles.min]\nmodules = [\"base\"]\n[profiles.full]\nmodules = [\"base\", \"extended\"]\n";
 
     #[test]
     fn creates_absolute_links_then_is_idempotent() {
@@ -1151,7 +1124,7 @@ mod tests {
             dry: true,
             on_conflict: OnConflict::Adopt,
         };
-        let (r, out) = t.run(&[], opts, "", false);
+        let (r, out) = t.run(&["min"], opts, "", false);
         let c = r.unwrap();
         assert_eq!((c.unlink, c.normalize, c.conflict), (1, 1, 1), "{out}");
         assert_eq!(snapshot(t.tmp.path()), before);
@@ -1172,7 +1145,7 @@ mod tests {
         put(&t.home.join(".config/other/mine"), "m");
         t.link();
         assert!(t.home.join(".config/a/b/f").is_symlink());
-        let (r, _) = t.run(&[], LinkOpts::default(), "", false);
+        let (r, _) = t.run(&["min"], LinkOpts::default(), "", false);
         assert_eq!(r.unwrap().unlink, 2);
         assert!(!t.home.join(".config/a").exists());
         assert!(t.home.join(".config").is_dir());
@@ -1198,8 +1171,9 @@ mod tests {
         assert!(!t.state().managed_links.contains(Path::new(".foreign")));
 
         // `dots unlink` also only touches owned links
-        let m = Manifest::load(&t.repo).unwrap();
-        let l = Linker::new(&t.home, &t.repo, &m);
+        let m = t.manifest();
+        let active = t.active(&m, &["full"]);
+        let l = Linker::new(&t.home, &t.repo, &m, &active);
         let mut out = Vec::new();
         assert_eq!(l.unlink_all(false, &mut out).unwrap(), 1);
         assert!(!t.home.join(".ok").exists());
@@ -1209,7 +1183,8 @@ mod tests {
 
     #[test]
     fn first_run_unlinks_inactive_modules() {
-        let t = setup("[modules.base]\n[modules.off]\nwhen = { profile = \"nope\" }\n");
+        let t =
+            setup("[profiles.full]\nmodules = [\"base\"]\n[profiles.off]\nmodules = [\"off\"]\n");
         put(&t.repo.join("off/.offrc"), "x");
         symlink(".files/off/.offrc", t.home.join(".offrc")).unwrap();
         assert_eq!(t.link().unlink, 1);
@@ -1219,7 +1194,7 @@ mod tests {
     #[test]
     fn ignore_globs_are_respected() {
         let t =
-            setup("ignore = [\".DS_Store\"]\n[modules.base]\nignore = [\"README.md\", \"skip\"]\n");
+            setup("ignore = [\"README.md\", \"skip\"]\n[profiles.full]\nmodules = [\"base\"]\n");
         put(&t.repo.join("base/README.md"), "r");
         put(&t.repo.join("base/.DS_Store"), "d");
         put(&t.repo.join("base/.config/skip/x"), "x");
@@ -1228,14 +1203,20 @@ mod tests {
     }
 
     #[test]
-    fn add_moves_and_appends_module() {
-        let t = setup("[modules.base]\n");
+    fn add_moves_into_active_module_only() {
+        let t = setup(
+            "[profiles.full]\nmodules = [\"base\", \"shell\"]\n[profiles.off]\nmodules = [\"work\"]\n",
+        );
         put(&t.home.join(".config/fish/config.fish"), "fish");
         put(&t.home.join(".config/fish/functions/f.fish"), "fn");
-        let out = t.add(".config/fish", "shell", false).unwrap();
-        assert!(out.contains("declared [modules.shell]"), "{out}");
-        let m = Manifest::load(&t.repo).unwrap();
-        assert!(m.modules.contains_key("shell"));
+        let before = snapshot(t.tmp.path());
+        let e = t
+            .add(".config/fish", "work", false)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not active"), "{e}");
+        assert_eq!(snapshot(t.tmp.path()), before);
+        t.add(".config/fish", "shell", false).unwrap();
         let link = t.home.join(".config/fish/functions/f.fish");
         assert!(link.is_symlink());
         assert_eq!(fs::read_to_string(&link).unwrap(), "fn");
@@ -1250,7 +1231,7 @@ mod tests {
 
     #[test]
     fn add_refusals() {
-        let t = setup("[modules.base]\n");
+        let t = setup("[profiles.full]\nmodules = [\"base\"]\n");
         put(&t.tmp.path().join("outside"), "o");
         assert!(t.add("../outside", "base", false).is_err());
 

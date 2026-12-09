@@ -1,74 +1,94 @@
 # dots
 
-Fast, transparent dotfiles CLI written in Rust — as simple as GNU Stow (real file-level symlinks, plain folders, zero template magic), with OS/profile rules, package install hooks, atomic-write conflict healing, and 1-command git sync.
+A small, transparent dotfiles CLI in Rust: real file-level symlinks from plain folders, profiles per machine, package installs, setup scripts, safe conflict handling, and one-command git sync.
 
-See [SPEC.md](./SPEC.md) for the full architecture, invariants, and task checklist.
+See [SPEC.md](./SPEC.md) for architecture, invariants, and tasks.
 
-## Features
+## How it works
 
-- **Manifest-driven (`dots.toml`)**: Declarative modules with `when` conditions (`os`, `has_cmd`, `profile`), composable per-machine profiles, and global + per-module ignore globs.
-- **Native atomic-write conflict handling**:
-  - Byte-identical regular files (created when apps replace symlinks via atomic `rename`) are silently and atomically restored to symlinks.
-  - Diverging regular files show a colored unified diff and collect all `[a]dopt` / `[r]estore` / `[s]kip` / `[q]uit` decisions before touching a single file (`[r]estore` saves a timestamped backup first).
-  - Foreign symlinks, directory conflicts, and duplicate module targets abort before any mutation.
-- **Clean state tracking**: Tracks managed symlinks in `~/.local/state/dots/state.toml` so switching profiles or deleting files from your repo cleanly unlinks stale symlinks and prunes empty directories.
-- **Declarative installs**: Optional per-module `brew`, `cask` (piped directly to `brew bundle --file=-`), `pacman`, `apt`, and `run` hooks. Off by default during daily sync; opt in via `--install`, `dots install`, or `sync_install = true`.
-- **1-command daily workflow**: `dots` pulls (`--autostash`), reconciles links, optionally installs, commits, shows changed files, and asks before pushing (`-y` skips prompt, `--dry` is strictly read-only).
+| What | Where | Purpose |
+| --- | --- | --- |
+| Modules | `<repo>/<name>/` | Folders mirroring `$HOME`; every file is symlinked |
+| Manifest | `<repo>/dots.toml` | Profiles, packages per module/install |
+| Setup scripts | `<repo>/setup/<name>.sh` | Anything packages can't do (`apply`, optional `check`) |
+| Machine config | `~/.config/dots/config.toml` | Which profiles this machine uses, whether it installs |
+| State | `~/.local/state/dots/` | Managed links and backups (tool-owned) |
+
+```toml
+# dots.toml
+ignore = [".backup"]   # .git, .gitkeep, .DS_Store are always ignored
+
+[profiles.base]
+when = "always"                                  # suggested by `dots init`
+modules = ["base"]
+
+[profiles.mac]
+when = { os = "macos" }
+modules = ["mac"]
+
+[profiles.arch]
+when = { os = "linux", has_cmd = "pacman" }
+modules = ["linux", "linux-arch"]
+
+[profiles.desktop]                               # no `when`: chosen by hand
+installs = ["hyprland"]
+
+[modules.mac]
+brew = ["fish", "neovim", "cask:ghostty"]
+
+[modules.linux-arch]
+pacman = ["fish", "neovim"]
+mise = ["carapace"]
+
+[installs.hyprland]                              # packages only, no folder
+pacman = ["ghostty"]
+```
+
+```bash
+# setup/mac.sh
+check() { [[ "$(dscl . -read ~ UserShell)" == *fish ]]; }
+apply() { chsh -s "$(command -v fish)"; }
+```
+
+`check` passes → nothing to do. Otherwise `apply` runs, and `check` must pass afterwards.
+
+`when` is only used by `dots init` to suggest profiles; afterwards the machine config decides. Edit it with `dots config edit`.
+
+## Usage
+
+```bash
+dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
+dots init --no-install                      # e.g. work machine: link + sync only
+dots init                                   # start fresh in ~/.files
+
+dots                    # pull, link, commit, ask to push (-y: push, --dry: preview)
+dots --install          # same, plus packages and setup scripts
+dots install            # packages and setup scripts only
+dots link               # symlinks only
+dots status             # overview
+dots config [edit]      # machine config
+dots add ~/.config/fish -m base
+dots add-setup mac      # create setup/mac.sh
+dots unlink             # remove all managed symlinks
+```
+
+Conflicts: identical files are healed silently; diverging files show a diff and ask `[a]dopt` / `[r]estore` (backup first) / `[s]kip` / `[q]uit` before anything changes.
 
 ## Install
 
-### From GitHub Releases
-
-Download the prebuilt tarball for macOS (`aarch64-apple-darwin`) or Linux (`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`) from the [Releases](https://github.com/emsrdl/dots/releases) page, or build from source:
+Prebuilt binaries for macOS (`aarch64`) and Linux (`x86_64`, `aarch64`) are on the [Releases](https://github.com/emsrdl/dots/releases) page, or:
 
 ```bash
 cargo install --path .
 ```
 
-## Quick Start
-
-### Existing dotfiles repo
-
-```bash
-dots init git@github.com:you/dotfiles.git
-```
-
-### Start fresh
-
-```bash
-dots init                              # creates ~/.files with dots.toml & README.md
-dots add ~/.config/fish --module base  # move config into repo and link it
-dots status
-```
-
-### Daily usage
-
-```bash
-dots                    # pull, reconcile, commit, ask to push
-dots -y                 # same, push without prompt
-dots --dry              # strictly read-only preview
-dots --install          # sync + run active install blocks
-dots link               # reconcile symlinks only (no git)
-dots install            # run active install blocks only
-dots status             # read-only overview of modules, links, and git
-dots config             # view/edit local machine settings (~/.local/state/dots/config.toml)
-dots add <path> -m base # adopt existing config into a module
-dots unlink             # cleanly remove all dots-managed symlinks
-```
-
 ## Development
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-Cut a release by pushing a semantic version tag (`v0.1.0`):
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+Release: `git tag v0.1.0 && git push origin v0.1.0`.
 
 ## License
 

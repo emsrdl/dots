@@ -1,172 +1,333 @@
-//! `dots.toml` schema (I.manifest), `when` matching, ignore globs (V8), init templates.
+//! `dots.toml`: profiles select modules (config folders) and installs (packages only).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
+use toml::Value;
 
 use crate::util::Os;
 
 pub const MANIFEST: &str = "dots.toml";
+pub const SETUP_DIR: &str = "setup";
+const BUILTIN_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store"];
 
-/// `str | [str]` in TOML.
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum OneOrMany {
-    One(String),
-    #[default]
-    None,
-    Many(Vec<String>),
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    Always,
+    If { os: Vec<Os>, has_cmd: Vec<String> },
 }
 
-impl OneOrMany {
-    pub fn items(&self) -> Vec<&str> {
-        match self {
-            OneOrMany::One(s) => vec![s.as_str()],
-            OneOrMany::Many(v) => v.iter().map(String::as_str).collect(),
-            OneOrMany::None => vec![],
-        }
-    }
-    fn is_empty(&self) -> bool {
-        self.items().is_empty()
-    }
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    pub when: Option<When>,
+    pub modules: Vec<String>,
+    pub installs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct When {
-    #[serde(default)]
-    pub os: OneOrMany,
-    #[serde(default)]
-    pub has_cmd: OneOrMany,
-    #[serde(default)]
-    pub profile: OneOrMany,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Install {
+pub struct Packages {
     #[serde(default)]
     pub brew: Vec<String>,
-    #[serde(default)]
-    pub cask: Vec<String>,
     #[serde(default)]
     pub pacman: Vec<String>,
     #[serde(default)]
     pub apt: Vec<String>,
     #[serde(default)]
-    pub run: Vec<String>,
+    pub mise: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Module {
-    pub path: Option<String>,
-    #[serde(default)]
-    pub when: When,
-    #[serde(default)]
-    pub ignore: Vec<String>,
-    #[serde(default)]
-    pub install: Install,
-}
-
-#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Manifest {
-    #[serde(default)]
     pub ignore: Vec<String>,
-    /// BTreeMap: deterministic (alphabetical) module order everywhere.
-    #[serde(default)]
-    pub modules: BTreeMap<String, Module>,
+    pub profiles: BTreeMap<String, Profile>,
+    pub modules: BTreeMap<String, Packages>,
+    pub installs: BTreeMap<String, Packages>,
 }
 
-/// Machine facts that `when` is evaluated against.
-pub struct Ctx<'a> {
-    pub os: Os,
-    pub profiles: &'a [String],
-    pub has_cmd: &'a dyn Fn(&str) -> bool,
+/// What a machine's profiles resolve to, in profile order, deduplicated.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub modules: Vec<String>,
+    pub installs: Vec<String>,
 }
 
-impl When {
-    /// All present conditions must hold (AND); within `os`/`profile` any entry
-    /// may match (OR); `has_cmd` requires every listed command.
-    pub fn matches(&self, ctx: &Ctx) -> bool {
-        let os_ok =
-            self.os.is_empty() || self.os.items().iter().any(|o| Os::parse(o) == Some(ctx.os));
-        let cmd_ok = self.has_cmd.items().iter().all(|c| (ctx.has_cmd)(c));
-        let prof_ok = self.profile.is_empty()
-            || self
-                .profile
-                .items()
-                .iter()
-                .any(|p| ctx.profiles.iter().any(|a| a == p));
-        os_ok && cmd_ok && prof_ok
+impl Selection {
+    /// Modules then installs: the order packages and setup scripts run in.
+    pub fn units(&self) -> impl Iterator<Item = &str> {
+        self.modules
+            .iter()
+            .chain(&self.installs)
+            .map(String::as_str)
     }
 }
 
-impl Module {
-    pub fn dir(&self, name: &str) -> String {
-        self.path.clone().unwrap_or_else(|| name.to_string())
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    #[serde(default)]
+    ignore: Vec<String>,
+    #[serde(default)]
+    profiles: BTreeMap<String, RawProfile>,
+    #[serde(default)]
+    modules: BTreeMap<String, Packages>,
+    #[serde(default)]
+    installs: BTreeMap<String, Packages>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawProfile {
+    when: Option<Value>,
+    #[serde(default)]
+    modules: Vec<String>,
+    #[serde(default)]
+    installs: Vec<String>,
+}
+
+pub fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn strings(v: &Value, what: &str) -> Result<Vec<String>> {
+    match v {
+        Value::String(s) => Ok(vec![s.clone()]),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(str::to_string)
+                    .with_context(|| format!("`{what}` must contain strings"))
+            })
+            .collect(),
+        _ => bail!("`{what}` must be a string or a list of strings"),
+    }
+}
+
+fn parse_when(v: &Value) -> Result<When> {
+    match v {
+        Value::String(s) if s == "always" => Ok(When::Always),
+        Value::Table(t) => {
+            let mut os = Vec::new();
+            let mut has_cmd = Vec::new();
+            for (k, v) in t {
+                match k.as_str() {
+                    "os" => {
+                        for o in strings(v, "os")? {
+                            os.push(Os::parse(&o).with_context(|| {
+                                format!("unknown os `{o}` (use macos, linux, windows)")
+                            })?);
+                        }
+                    }
+                    "has_cmd" => has_cmd = strings(v, "has_cmd")?,
+                    _ => bail!("unknown key `when.{k}` (use os, has_cmd)"),
+                }
+            }
+            Ok(When::If { os, has_cmd })
+        }
+        _ => bail!("`when` must be \"always\" or a table like {{ os = \"macos\" }}"),
+    }
+}
+
+impl When {
+    pub fn matches(&self, os: Os, has_cmd: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            When::Always => true,
+            When::If {
+                os: oss,
+                has_cmd: cmds,
+            } => (oss.is_empty() || oss.contains(&os)) && cmds.iter().all(|c| has_cmd(c)),
+        }
     }
 }
 
 impl Manifest {
+    /// Schema-level parse + validation (no filesystem access).
     pub fn parse(src: &str) -> Result<Manifest> {
-        let m: Manifest = toml::from_str(src)?;
+        let raw: Raw = toml::from_str(src)?;
+        let mut profiles = BTreeMap::new();
+        for (name, p) in raw.profiles {
+            let when = p
+                .when
+                .as_ref()
+                .map(parse_when)
+                .transpose()
+                .with_context(|| format!("profile `{name}`"))?;
+            profiles.insert(
+                name,
+                Profile {
+                    when,
+                    modules: p.modules,
+                    installs: p.installs,
+                },
+            );
+        }
+        let m = Manifest {
+            ignore: raw.ignore,
+            profiles,
+            modules: raw.modules,
+            installs: raw.installs,
+        };
         m.validate()?;
         Ok(m)
     }
 
+    /// Parse and validate against the repo's folders (V14).
     pub fn load(repo: &Path) -> Result<Manifest> {
         let p = repo.join(MANIFEST);
         let src =
             std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        Manifest::parse(&src).with_context(|| format!("parsing {}", p.display()))
+        let m = Manifest::parse(&src).with_context(|| format!("invalid {}", p.display()))?;
+        m.validate_repo(repo)
+            .with_context(|| format!("invalid {}", p.display()))?;
+        Ok(m)
     }
 
     fn validate(&self) -> Result<()> {
-        for (name, m) in &self.modules {
-            for o in m.when.os.items() {
-                if Os::parse(o).is_none() {
-                    bail!("module `{name}`: unknown os `{o}` (use macos, linux, windows)");
+        let names = self
+            .profiles
+            .keys()
+            .chain(self.modules.keys())
+            .chain(self.installs.keys());
+        for n in names {
+            if !valid_name(n) {
+                bail!("invalid name `{n}` (use letters, digits, `-`, `_`)");
+            }
+        }
+        for (name, p) in &self.profiles {
+            for m in &p.modules {
+                if !valid_name(m) || m == SETUP_DIR {
+                    bail!("profile `{name}`: invalid module name `{m}`");
+                }
+                if self.installs.contains_key(m) {
+                    bail!("profile `{name}`: `{m}` is an install; list it under `installs`");
                 }
             }
-            let dir = m.dir(name);
-            let p = Path::new(&dir);
-            if p.is_absolute() || p.components().any(|c| c.as_os_str() == "..") {
-                bail!("module `{name}`: path `{dir}` must be relative inside the repo");
+            for i in &p.installs {
+                if !self.installs.contains_key(i) {
+                    bail!("profile `{name}`: install `{i}` has no [installs.{i}] section");
+                }
             }
-            Ignore::new(&self.ignore, &m.ignore).with_context(|| format!("module `{name}`"))?;
         }
-        Ignore::new(&self.ignore, &[])?;
+        for n in self.modules.keys() {
+            if n == SETUP_DIR {
+                bail!("`{SETUP_DIR}` is reserved for setup scripts");
+            }
+            if self.installs.contains_key(n) {
+                bail!("`{n}` is declared as both a module and an install");
+            }
+        }
+        for (n, pk) in self.modules.iter().chain(&self.installs) {
+            if pk.brew.iter().any(|b| b.strip_prefix("cask:") == Some("")) {
+                bail!("`{n}`: empty `cask:` entry");
+            }
+        }
+        self.ignore_set()?;
         Ok(())
     }
 
-    /// `(name, module)` pairs whose `when` matches, in manifest (alphabetical) order.
-    pub fn active<'a>(&'a self, ctx: &Ctx) -> Vec<(&'a str, &'a Module)> {
-        self.modules
-            .iter()
-            .filter(|(_, m)| m.when.matches(ctx))
-            .map(|(n, m)| (n.as_str(), m))
+    /// A missing module folder is only a link-time warning: git does not track
+    /// empty dirs, so a fresh clone may lack one (§B.3).
+    fn validate_repo(&self, repo: &Path) -> Result<()> {
+        for i in self.installs.keys() {
+            if repo.join(i).exists() {
+                bail!("install `{i}` must not have a folder; use [modules.{i}] for config folders");
+            }
+        }
+        Ok(())
+    }
+
+    /// Every module referenced by a profile or declared with packages.
+    pub fn all_modules(&self) -> BTreeSet<&str> {
+        self.profiles
+            .values()
+            .flat_map(|p| p.modules.iter())
+            .chain(self.modules.keys())
+            .map(String::as_str)
             .collect()
+    }
+
+    pub fn profile_names(&self) -> String {
+        let v: Vec<&str> = self.profiles.keys().map(String::as_str).collect();
+        if v.is_empty() {
+            "(none)".into()
+        } else {
+            v.join(", ")
+        }
+    }
+
+    pub fn select(&self, profiles: &[String]) -> Result<Selection> {
+        let mut s = Selection::default();
+        for name in profiles {
+            let p = self.profiles.get(name).with_context(|| {
+                format!(
+                    "unknown profile `{name}`; available: {}",
+                    self.profile_names()
+                )
+            })?;
+            for m in &p.modules {
+                if !s.modules.contains(m) {
+                    s.modules.push(m.clone());
+                }
+            }
+            for i in &p.installs {
+                if !s.installs.contains(i) {
+                    s.installs.push(i.clone());
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    /// Profiles whose `when` matches this machine (used by `dots init` only, V15).
+    pub fn suggest(&self, os: Os, has_cmd: &dyn Fn(&str) -> bool) -> Vec<String> {
+        self.profiles
+            .iter()
+            .filter(|(_, p)| p.when.as_ref().is_some_and(|w| w.matches(os, has_cmd)))
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    pub fn packages(&self, unit: &str) -> Option<&Packages> {
+        self.modules.get(unit).or_else(|| self.installs.get(unit))
+    }
+
+    pub fn is_unit(&self, name: &str) -> bool {
+        self.all_modules().contains(name) || self.installs.contains_key(name)
+    }
+
+    fn ignore_set(&self) -> Result<Ignore> {
+        let pats: Vec<String> = BUILTIN_IGNORE
+            .iter()
+            .map(|s| s.to_string())
+            .chain(self.ignore.iter().cloned())
+            .collect();
+        Ignore::new(&pats)
+    }
+
+    pub fn ignore(&self) -> Ignore {
+        self.ignore_set().expect("validated in parse")
     }
 }
 
 // ---------------------------------------------------------------- ignore (V8)
 
-/// Global + module globs. A relative path is ignored if the glob matches the
-/// whole path or any single component. `*` never crosses `/`.
+/// A relative path is ignored if a glob matches the whole path or any single
+/// component. `*` never crosses `/`.
 pub struct Ignore {
     set: GlobSet,
 }
 
 impl Ignore {
-    pub fn new(global: &[String], module: &[String]) -> Result<Ignore> {
+    pub fn new(patterns: &[String]) -> Result<Ignore> {
         let mut b = GlobSetBuilder::new();
-        for pat in global.iter().chain(module) {
-            let g: Glob = GlobBuilder::new(pat.trim_end_matches('/'))
+        for pat in patterns {
+            let g = GlobBuilder::new(pat.trim_end_matches('/'))
                 .literal_separator(true)
                 .build()
                 .with_context(|| format!("invalid ignore glob `{pat}`"))?;
@@ -175,8 +336,6 @@ impl Ignore {
         Ok(Ignore { set: b.build()? })
     }
 
-    /// `rel` is relative to the module root. Callers check directories before
-    /// descending so ignored subtrees are never walked.
     pub fn is_ignored(&self, rel: &Path) -> bool {
         self.set.is_match(rel) || rel.components().any(|c| self.set.is_match(c.as_os_str()))
     }
@@ -184,76 +343,49 @@ impl Ignore {
 
 // ---------------------------------------------------------------- templates
 
-pub const DEFAULT_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store", "*.swp", "__pycache__"];
-
-fn ignore_line() -> String {
-    let items: Vec<String> = DEFAULT_IGNORE.iter().map(|s| format!("{s:?}")).collect();
-    format!("ignore = [{}]\n", items.join(", "))
-}
-
-/// Greenfield `dots.toml`: a single always-on `base` module.
 pub fn greenfield_manifest() -> String {
-    format!(
-        "# dots manifest — https://github.com/emsrdl/dots\n{}\n\
-         [modules.base]\n\
-         # when = {{ os = \"macos\", has_cmd = \"git\", profile = \"full\" }}\n\
-         # ignore = [\"README.md\"]\n\n\
-         # [modules.base.install]\n\
-         # brew = [\"git\"]\n\
-         # cask = []\n\
-         # pacman = [\"git\"]\n\
-         # apt = [\"git\"]\n\
-         # run = [\"bash scripts/setup.sh\"]\n",
-        ignore_line()
-    )
+    "[profiles.base]\nwhen = \"always\"\nmodules = [\"base\"]\n".to_string()
 }
 
 /// Top-level dirs that hold repo tooling, not `$HOME` mirrors.
-const NON_MODULE_DIRS: &[&str] = &["scripts", "assets", "docs", "setup"];
+const NON_MODULE_DIRS: &[&str] = &["scripts", "assets", "docs", SETUP_DIR];
 
-/// Infer `when` from a directory name: `mac`, `linux`, `linux-arch`, …
 fn infer_when(name: &str) -> Option<String> {
+    if matches!(name, "base" | "common" | "shared" | "core") {
+        return Some("\"always\"".into());
+    }
     let (head, tail) = name.split_once('-').unwrap_or((name, ""));
     let os = Os::parse(head)?;
     let cmd = match tail {
         "arch" => Some("pacman"),
         "debian" | "ubuntu" => Some("apt-get"),
-        "brew" => Some("brew"),
         _ => None,
     };
     Some(match cmd {
-        Some(c) => format!("when = {{ os = \"{}\", has_cmd = \"{c}\" }}", os.name()),
-        None => format!("when = {{ os = \"{}\" }}", os.name()),
+        Some(c) => format!("{{ os = \"{}\", has_cmd = \"{c}\" }}", os.name()),
+        None => format!("{{ os = \"{}\" }}", os.name()),
     })
 }
 
-/// `dots.toml` for an existing repo dir: one module per visible top-level dir.
+/// `dots.toml` for an existing repo: one profile per top-level folder.
 pub fn infer_manifest(repo: &Path) -> Result<(String, Vec<String>)> {
     let mut names: Vec<String> = std::fs::read_dir(repo)?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| !n.starts_with('.') && !NON_MODULE_DIRS.contains(&n.as_str()))
+        .filter(|n| !n.starts_with('.') && !NON_MODULE_DIRS.contains(&n.as_str()) && valid_name(n))
         .collect();
     names.sort();
-    let mut out = format!(
-        "# dots manifest — https://github.com/emsrdl/dots\n{}",
-        ignore_line()
-    );
+    let mut out = String::new();
     for n in &names {
-        let key = if n
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            n.clone()
-        } else {
-            format!("{n:?}")
-        };
-        out.push_str(&format!("\n[modules.{key}]\n"));
-        if let Some(w) = infer_when(n) {
-            out.push_str(&w);
+        if !out.is_empty() {
             out.push('\n');
         }
+        out.push_str(&format!("[profiles.{n}]\n"));
+        if let Some(w) = infer_when(n) {
+            out.push_str(&format!("when = {w}\n"));
+        }
+        out.push_str(&format!("modules = [\"{n}\"]\n"));
     }
     Manifest::parse(&out).context("inferred manifest is invalid")?;
     Ok((out, names))
@@ -262,10 +394,11 @@ pub fn infer_manifest(repo: &Path) -> Result<(String, Vec<String>)> {
 pub fn starter_readme() -> String {
     "# dotfiles\n\n\
      Managed with [dots](https://github.com/emsrdl/dots).\n\n\
-     Each top-level folder is a module that mirrors `$HOME` (e.g. `base/.config/fish/config.fish`\n\
-     → `~/.config/fish/config.fish`). Modules and their conditions live in `dots.toml`.\n\n\
+     - Each folder is a module mirroring `$HOME` (`base/.config/fish/config.fish` → `~/.config/fish/config.fish`).\n\
+     - `dots.toml` defines profiles (which modules/installs a machine gets) and packages.\n\
+     - `setup/<name>.sh` holds optional setup scripts (`apply`, optional `check`).\n\n\
      ```bash\n\
-     dots init <this-repo-url>   # on a new machine\n\
+     dots init <this-repo-url>   # new machine\n\
      dots                        # daily: pull, link, commit, push\n\
      dots add ~/.gitconfig -m base\n\
      ```\n"
@@ -278,87 +411,130 @@ pub fn starter_readme() -> String {
 mod tests {
     use super::*;
 
-    fn ctx<'a>(os: Os, profiles: &'a [String], cmds: &'a dyn Fn(&str) -> bool) -> Ctx<'a> {
-        Ctx {
-            os,
-            profiles,
-            has_cmd: cmds,
-        }
-    }
-
     const REAL: &str = r#"
-ignore = [".git", ".DS_Store", "setup", "__pycache__"]
-[modules.base]
-ignore = [".gitconfig.local"]
-[modules.base.install]
-brew = ["git"]
-apt = ["fish"]
-[modules.extended]
-when = { profile = "full" }
-[modules.mac]
+ignore = [".backup"]
+
+[profiles.base]
+when = "always"
+modules = ["base"]
+
+[profiles.mac]
 when = { os = "macos" }
-[modules.linux-arch]
+modules = ["mac"]
+
+[profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
-[modules.both]
-when = { os = ["mac", "linux"], profile = ["work", "full"] }
+modules = ["linux", "linux-arch"]
+
+[profiles.full]
+modules = ["extended"]
+
+[profiles.desktop]
+installs = ["hyprland"]
+
+[modules.mac]
+brew = ["git", "cask:ghostty"]
+
+[modules.linux-arch]
+pacman = ["git"]
+mise = ["carapace"]
+
+[installs.hyprland]
+pacman = ["ghostty"]
 "#;
+
+    fn names(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
 
     #[test]
     fn parses_real_shape() {
         let m = Manifest::parse(REAL).unwrap();
-        assert_eq!(m.modules.len(), 5);
-        assert_eq!(m.modules["base"].install.brew, vec!["git"]);
-        assert_eq!(m.modules["base"].dir("base"), "base");
+        assert_eq!(m.profiles.len(), 5);
+        assert_eq!(m.profiles["base"].when, Some(When::Always));
+        assert_eq!(m.profiles["full"].when, None);
+        assert_eq!(m.modules["mac"].brew, vec!["git", "cask:ghostty"]);
+        assert_eq!(m.installs["hyprland"].pacman, vec!["ghostty"]);
+        assert_eq!(
+            m.all_modules().into_iter().collect::<Vec<_>>(),
+            vec!["base", "extended", "linux", "linux-arch", "mac"]
+        );
     }
 
     #[test]
-    fn when_matching() {
+    fn select_keeps_profile_order_and_dedups() {
         let m = Manifest::parse(REAL).unwrap();
-        let full = vec!["full".to_string()];
-        let none: Vec<String> = vec![];
-        let yes = |_: &str| true;
-        let no = |_: &str| false;
-
-        let names = |c: &Ctx| {
-            m.active(c)
-                .iter()
-                .map(|(n, _)| n.to_string())
-                .collect::<Vec<_>>()
-        };
+        let p: Vec<String> = ["arch", "base", "full", "desktop", "base"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let s = m.select(&p).unwrap();
         assert_eq!(
-            names(&ctx(Os::Mac, &full, &no)),
-            vec!["base", "both", "extended", "mac"]
+            names(&s.modules),
+            vec!["linux", "linux-arch", "base", "extended"]
         );
-        assert_eq!(
-            names(&ctx(Os::Linux, &none, &yes)),
-            vec!["base", "linux-arch"]
-        );
-        assert_eq!(
-            names(&ctx(Os::Linux, &full, &|c: &str| c == "pacman")),
-            vec!["base", "both", "extended", "linux-arch"]
+        assert_eq!(names(&s.installs), vec!["hyprland"]);
+        let e = m.select(&["ful".into()]).unwrap_err().to_string();
+        assert!(
+            e.contains("unknown profile `ful`") && e.contains("full"),
+            "{e}"
         );
     }
 
     #[test]
-    fn rejects_bad_manifests() {
-        assert!(Manifest::parse("[modules.x]\nwhen = { os = \"macso\" }").is_err());
-        assert!(Manifest::parse("[modules.x]\npath = \"../escape\"").is_err());
-        assert!(Manifest::parse("[modules.x]\nwhenn = {}").is_err());
-        assert!(Manifest::parse("ignore = [\"[\"]").is_err());
+    fn v15_suggest_uses_when() {
+        let m = Manifest::parse(REAL).unwrap();
+        let pacman = |c: &str| c == "pacman";
+        assert_eq!(m.suggest(Os::Mac, &pacman), vec!["base", "mac"]);
+        assert_eq!(m.suggest(Os::Linux, &pacman), vec!["arch", "base"]);
+        assert_eq!(m.suggest(Os::Linux, &|_| false), vec!["base"]);
     }
 
     #[test]
-    fn ignore_matches_full_path_or_component() {
-        let ig = Ignore::new(
-            &[".git".into(), "*.swp".into(), "nvim/lazy-lock.json".into()],
-            &["README.md".into(), "cache/".into()],
+    fn v14_rejects_bad_manifests() {
+        for bad in [
+            "[profiles.x]\nwhen = { os = \"macso\" }",
+            "[profiles.x]\nwhen = \"sometimes\"",
+            "[profiles.x]\nwhen = { profile = \"full\" }",
+            "[profiles.x]\nmodulez = [\"a\"]",
+            "[profiles.x]\ninstalls = [\"nope\"]",
+            "[profiles.x]\nmodules = [\"setup\"]",
+            "[profiles.x]\nmodules = [\"../up\"]",
+            "[profiles.x]\nmodules = [\"h\"]\n[installs.h]",
+            "[modules.a]\n[installs.a]",
+            "[modules.a]\ncask = [\"x\"]",
+            "[modules.a]\nbrew = [\"cask:\"]",
+            "ignore = [\"[\"]",
+        ] {
+            assert!(Manifest::parse(bad).is_err(), "accepted: {bad}");
+        }
+    }
+
+    #[test]
+    fn v14_validates_against_repo_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        std::fs::write(
+            r.join(MANIFEST),
+            "[profiles.p]\nmodules = [\"a\"]\ninstalls = [\"i\"]\n[installs.i]\n",
         )
         .unwrap();
+        Manifest::load(r).unwrap();
+        std::fs::create_dir(r.join("i")).unwrap();
+        let e = format!("{:#}", Manifest::load(r).unwrap_err());
+        assert!(e.contains("must not have a folder"), "{e}");
+    }
+
+    #[test]
+    fn v8_ignore_matches_full_path_or_component() {
+        let m =
+            Manifest::parse("ignore = [\"*.swp\", \"nvim/lazy-lock.json\", \"cache/\"]").unwrap();
+        let ig = m.ignore();
         assert!(ig.is_ignored(Path::new(".git")));
         assert!(ig.is_ignored(Path::new(".config/foo/.git/HEAD")));
+        assert!(ig.is_ignored(Path::new(".config/x/.DS_Store")));
         assert!(ig.is_ignored(Path::new(".config/a/b.swp")));
         assert!(ig.is_ignored(Path::new("nvim/lazy-lock.json")));
-        assert!(ig.is_ignored(Path::new("README.md")));
         assert!(ig.is_ignored(Path::new(".cache/x/cache")));
         assert!(!ig.is_ignored(Path::new(".config/nvim/lazy-lock.json")));
         assert!(!ig.is_ignored(Path::new(".config/fish/config.fish")));
@@ -367,7 +543,7 @@ when = { os = ["mac", "linux"], profile = ["work", "full"] }
     #[test]
     fn templates_are_valid() {
         let g = Manifest::parse(&greenfield_manifest()).unwrap();
-        assert!(g.modules.contains_key("base"));
+        assert_eq!(g.profiles["base"].modules, vec!["base"]);
         assert!(starter_readme().contains("dots"));
     }
 
@@ -379,24 +555,28 @@ when = { os = ["mac", "linux"], profile = ["work", "full"] }
             "mac",
             "linux-arch",
             "linux-debian",
+            "extended",
             "scripts",
+            "setup",
             ".git",
         ] {
             std::fs::create_dir(tmp.path().join(d)).unwrap();
         }
-        std::fs::write(tmp.path().join("setup.sh"), "").unwrap();
-        let (src, names) = infer_manifest(tmp.path()).unwrap();
-        assert_eq!(names, vec!["base", "linux-arch", "linux-debian", "mac"]);
+        let (src, n) = infer_manifest(tmp.path()).unwrap();
+        assert_eq!(
+            n,
+            vec!["base", "extended", "linux-arch", "linux-debian", "mac"]
+        );
         let m = Manifest::parse(&src).unwrap();
-        assert_eq!(m.modules["mac"].when.os, OneOrMany::One("macos".into()));
+        assert_eq!(m.profiles["base"].when, Some(When::Always));
+        assert_eq!(m.profiles["extended"].when, None);
         assert_eq!(
-            m.modules["linux-arch"].when.has_cmd,
-            OneOrMany::One("pacman".into())
+            m.profiles["linux-arch"].when,
+            Some(When::If {
+                os: vec![Os::Linux],
+                has_cmd: vec!["pacman".into()]
+            })
         );
-        assert_eq!(
-            m.modules["linux-debian"].when.has_cmd,
-            OneOrMany::One("apt-get".into())
-        );
-        assert!(m.modules["base"].when.os.is_empty());
+        assert_eq!(m.profiles["mac"].modules, vec!["mac"]);
     }
 }

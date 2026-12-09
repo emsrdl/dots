@@ -1,4 +1,4 @@
-//! Machine config & link state under `~/.local/state/dots/` (I.state).
+//! Machine config (`~/.config/dots/config.toml`) and link state (`~/.local/state/dots/`).
 //! All writes are atomic: temp file in the same dir + fsync + `rename` (V9).
 
 use std::collections::BTreeSet;
@@ -8,57 +8,70 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use toml::Value;
 
 use crate::util;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub repo: PathBuf,
     pub profiles: Vec<String>,
-    pub sync_install: bool,
+    pub installs: bool,
 }
 
-/// On-disk shape: every field optional so partial / old files still load.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     repo: Option<PathBuf>,
-    profiles: Option<Vec<String>>,
-    sync_install: Option<bool>,
+    profiles: Vec<String>,
+    installs: Option<bool>,
 }
 
 impl Config {
-    pub fn defaults(home: &Path) -> Config {
-        Config {
-            repo: util::default_repo(home),
-            profiles: vec!["full".to_string()],
-            sync_install: false,
-        }
-    }
-
-    /// Missing file → defaults. `~` in `repo` is expanded against `home`.
-    pub fn load(home: &Path) -> Result<Config> {
+    /// `None` if this machine was never set up with `dots init`.
+    pub fn load(home: &Path) -> Result<Option<Config>> {
         let path = util::config_path(home);
-        let mut cfg = Config::defaults(home);
         let Some(src) = read_optional(&path)? else {
-            return Ok(cfg);
+            return Ok(None);
         };
         let raw: RawConfig =
-            toml::from_str(&src).with_context(|| format!("parsing {}", path.display()))?;
-        if let Some(r) = raw.repo {
-            cfg.repo = util::expand_path(&r, home)?;
-        }
-        if let Some(p) = raw.profiles {
-            cfg.profiles = p;
-        }
-        if let Some(s) = raw.sync_install {
-            cfg.sync_install = s;
-        }
-        Ok(cfg)
+            toml::from_str(&src).with_context(|| format!("invalid {}", path.display()))?;
+        let repo = match raw.repo {
+            Some(r) => util::expand_path(&r, home)?,
+            None => util::default_repo(home),
+        };
+        Ok(Some(Config {
+            repo,
+            profiles: raw.profiles,
+            installs: raw.installs.unwrap_or(true),
+        }))
     }
 
-    pub fn save(&self, home: &Path) -> Result<()> {
-        write_atomic(&util::config_path(home), toml::to_string(self)?.as_bytes())
+    /// The file `dots init` writes once; afterwards it belongs to the user.
+    pub fn render(&self, home: &Path) -> String {
+        let repo = match self.repo.strip_prefix(home) {
+            Ok(rel) => format!("~/{}", rel.display()),
+            Err(_) => self.repo.display().to_string(),
+        };
+        let profiles = Value::Array(
+            self.profiles
+                .iter()
+                .map(|p| Value::String(p.clone()))
+                .collect(),
+        );
+        format!(
+            "# dots machine config. Edit freely; `dots config` lists available profiles.\n\
+             repo = {}\n\
+             profiles = {profiles}\n\
+             # false: only link and sync, never install packages or run setup scripts\n\
+             installs = {}\n",
+            Value::String(repo),
+            self.installs
+        )
+    }
+
+    pub fn write(&self, home: &Path) -> Result<()> {
+        write_atomic(&util::config_path(home), self.render(home).as_bytes())
     }
 }
 
@@ -146,30 +159,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_defaults_when_missing() {
+    fn config_missing_then_roundtrip() {
         let h = tempfile::tempdir().unwrap();
-        let c = Config::load(h.path()).unwrap();
-        assert_eq!(c, Config::defaults(h.path()));
-        assert_eq!(c.repo, h.path().join(".files"));
-        assert_eq!(c.profiles, vec!["full"]);
-        assert!(!c.sync_install);
+        assert_eq!(Config::load(h.path()).unwrap(), None);
+        let c = Config {
+            repo: h.path().join(".files"),
+            profiles: vec!["base".into(), "mac".into()],
+            installs: false,
+        };
+        c.write(h.path()).unwrap();
+        let src = fs::read_to_string(util::config_path(h.path())).unwrap();
+        assert!(src.contains("repo = \"~/.files\""), "{src}");
+        assert!(src.contains("profiles = [\"base\", \"mac\"]"), "{src}");
+        assert_eq!(Config::load(h.path()).unwrap(), Some(c));
     }
 
     #[test]
-    fn config_roundtrip_and_partial_and_tilde() {
+    fn config_defaults_and_rejects_unknown_keys() {
         let h = tempfile::tempdir().unwrap();
-        let c = Config {
-            repo: h.path().join("dotfiles"),
-            profiles: vec!["work".into(), "min".into()],
-            sync_install: true,
-        };
-        c.save(h.path()).unwrap();
-        assert_eq!(Config::load(h.path()).unwrap(), c);
-
-        write_atomic(&util::config_path(h.path()), b"repo = \"~/df\"\n").unwrap();
-        let c = Config::load(h.path()).unwrap();
-        assert_eq!(c.repo, h.path().join("df"));
-        assert_eq!(c.profiles, vec!["full"]);
+        let p = util::config_path(h.path());
+        write_atomic(&p, b"profiles = []\n").unwrap();
+        let c = Config::load(h.path()).unwrap().unwrap();
+        assert_eq!(c.repo, h.path().join(".files"));
+        assert!(c.installs);
+        write_atomic(&p, b"profiles = []\nsync_install = true\n").unwrap();
+        assert!(Config::load(h.path()).is_err());
     }
 
     #[test]

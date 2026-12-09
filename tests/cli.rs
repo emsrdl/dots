@@ -58,6 +58,18 @@ impl Env {
         self.cmd(args).output().unwrap()
     }
 
+    fn config_path(&self) -> PathBuf {
+        self.home.join(".config/dots/config.toml")
+    }
+
+    fn set_config(&self, profiles: &[&str], installs: bool) {
+        let p: Vec<String> = profiles.iter().map(|p| format!("{p:?}")).collect();
+        put(
+            &self.config_path(),
+            &format!("profiles = [{}]\ninstalls = {installs}\n", p.join(", ")),
+        );
+    }
+
     #[track_caller]
     fn ok(&self, args: &[&str]) -> String {
         let o = self.run(args);
@@ -101,12 +113,19 @@ impl Env {
         );
     }
 
-    /// Repo with a manifest and machine config (`dots init` on an existing dir).
-    fn with_repo(manifest: &str) -> Env {
+    /// Repo with a manifest, module folders, and a machine config from `dots init`.
+    fn with_repo(manifest: &str, dirs: &[&str]) -> Env {
         let e = Env::new();
         put(&e.repo.join("dots.toml"), manifest);
-        e.ok(&["init", "--profile", "full"]);
+        for d in dirs {
+            fs::create_dir_all(e.repo.join(d)).unwrap();
+        }
+        e.ok(&["init", "--profile", "full", "--no-install"]);
         e
+    }
+
+    fn standard() -> Env {
+        Env::with_repo(MANIFEST, &["base", "extended", "windows"])
     }
 
     fn manifest(&self) -> String {
@@ -144,26 +163,35 @@ fn snapshot(root: &Path) -> Vec<String> {
 }
 
 const MANIFEST: &str = r#"
-ignore = [".git", ".DS_Store"]
-[modules.base]
 ignore = ["README.md"]
-[modules.base.install]
-brew = ["git", "fish"]
-run = ["echo base-hook"]
-[modules.extended]
-when = { profile = "full" }
-[modules.extended.install]
-brew = ["fish", "bat"]
-run = ["echo base-hook"]
-[modules.never]
+
+[profiles.min]
+when = "always"
+modules = ["base"]
+
+[profiles.full]
+modules = ["base", "extended"]
+installs = ["tools"]
+
+[profiles.never]
 when = { os = "windows" }
+modules = ["windows"]
+
+[modules.base]
+brew = ["git", "fish"]
+
+[modules.extended]
+brew = ["fish", "bat", "cask:zed"]
+
+[installs.tools]
+brew = ["git"]
 "#;
 
 // ------------------------------------------------------------------ V1
 
 #[test]
 fn v1_v13_dry_run_and_status_are_strictly_read_only() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.zshrc"), "z");
     put(&e.repo.join("base/.same"), "s");
     put(&e.home.join(".same"), "s");
@@ -198,6 +226,7 @@ fn v1_v13_dry_run_and_status_are_strictly_read_only() {
         vec!["unlink", "--dry"],
         vec!["install", "--dry"],
         vec!["status"],
+        vec!["config"],
     ] {
         e.run(&args);
         assert_eq!(
@@ -212,7 +241,7 @@ fn v1_v13_dry_run_and_status_are_strictly_read_only() {
 
 #[test]
 fn v2_hard_errors_block_all_mutations() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.would-create"), "c");
     put(&e.repo.join("base/.foreign"), "f");
     symlink("/etc/hosts", e.home.join(".foreign")).unwrap();
@@ -232,7 +261,7 @@ fn v2_hard_errors_block_all_mutations() {
 
 #[test]
 fn v3_conflict_without_tty_or_with_abort_changes_nothing() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.would-create"), "c");
     put(&e.repo.join("base/.conf"), "repo\n");
     put(&e.home.join(".conf"), "home\n");
@@ -247,7 +276,7 @@ fn v3_conflict_without_tty_or_with_abort_changes_nothing() {
 
 #[test]
 fn v4_identical_files_heal_silently() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.config/app/settings.json"), "{}");
     put(&e.home.join(".config/app/settings.json"), "{}");
     let out = e.ok(&["link"]);
@@ -259,7 +288,7 @@ fn v4_identical_files_heal_silently() {
 
 #[test]
 fn v5_adopt_and_restore() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.a"), "repo\n");
     put(&e.home.join(".a"), "home\n");
     e.ok(&["link", "--on-conflict", "adopt"]);
@@ -285,7 +314,7 @@ fn v5_adopt_and_restore() {
 
 #[test]
 fn v5_dry_run_shows_diff() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.d"), "one\ntwo\n");
     put(&e.home.join(".d"), "one\nthree\n");
     let out = e.ok(&["link", "--dry"]);
@@ -296,7 +325,7 @@ fn v5_dry_run_shows_diff() {
 
 #[test]
 fn v6_relative_stow_links_normalized_foreign_untouched() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.config/tmux/tmux.conf"), "t");
     fs::create_dir_all(e.home.join(".config/tmux")).unwrap();
     symlink(
@@ -322,14 +351,14 @@ fn v6_relative_stow_links_normalized_foreign_untouched() {
 
 #[test]
 fn v7_profile_switch_unlinks_and_prunes() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.zshrc"), "z");
     put(&e.repo.join("extended/.config/deep/er/f"), "f");
     put(&e.home.join(".config/keep/mine"), "m");
     e.ok(&["link"]);
     assert!(is_link(&e.home.join(".config/deep/er/f")));
 
-    e.ok(&["config", "set-profiles", "minimal"]);
+    e.set_config(&["min"], false);
     let out = e.ok(&["link"]);
     assert!(out.contains("unlink"), "{out}");
     assert!(!e.home.join(".config/deep").exists());
@@ -347,7 +376,7 @@ fn v7_profile_switch_unlinks_and_prunes() {
 
 #[test]
 fn v8_ignored_paths_are_never_linked() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/README.md"), "r");
     put(&e.repo.join("base/.DS_Store"), "d");
     put(&e.repo.join("base/.config/nvim/.git/HEAD"), "h");
@@ -363,56 +392,206 @@ fn v8_ignored_paths_are_never_linked() {
 
 #[test]
 fn v9_state_files_written_atomically() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     put(&e.repo.join("base/.zshrc"), "z");
     e.ok(&["link"]);
-    e.ok(&["config", "set-sync-install", "true"]);
+    let names = |d: &Path| -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(d)
+            .unwrap()
+            .map(|x| x.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
     let dir = e.home.join(".local/state/dots");
-    let mut names: Vec<String> = fs::read_dir(&dir)
-        .unwrap()
-        .map(|x| x.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    assert_eq!(names, vec!["config.toml", "state.toml"]);
+    assert_eq!(names(&dir), vec!["state.toml"]);
+    assert_eq!(names(&e.home.join(".config/dots")), vec!["config.toml"]);
     let st = fs::read_to_string(dir.join("state.toml")).unwrap();
     assert!(st.contains(".zshrc"), "{st}");
+    let cfg = fs::read_to_string(e.config_path()).unwrap();
     assert!(
-        fs::read_to_string(dir.join("config.toml"))
-            .unwrap()
-            .contains("sync_install = true")
+        cfg.contains("profiles = [\"full\"]") && cfg.contains("installs = false"),
+        "{cfg}"
     );
 }
 
 // ------------------------------------------------------------------ V10
 
 #[test]
-fn v10_install_dedups_and_runs_hooks_in_repo() {
-    let e = Env::with_repo(MANIFEST);
+fn v10_install_dry_dedups_packages() {
+    let e = Env::standard();
     let out = e.ok(&["install", "--dry"]);
-    assert_eq!(out.matches("echo base-hook").count(), 1, "{out}");
-    if out.contains("brew bundle") {
-        assert!(
-            out.contains("brew \"git\"\n") || out.contains("brew \"git\""),
+    assert!(out.contains("running because you asked"), "{out}");
+    if out.contains("bundle --file=-") {
+        assert_eq!(out.matches("brew \"git\"").count(), 1, "{out}");
+        assert_eq!(out.matches("brew \"fish\"").count(), 1, "{out}");
+        assert_eq!(
+            out.contains("cask \"zed\""),
+            cfg!(target_os = "macos"),
             "{out}"
         );
-        assert_eq!(out.matches("brew \"fish\"").count(), 1, "{out}");
     } else {
         assert!(out.contains("`brew` not found"), "{out}");
     }
+}
 
-    // only `run` (never touch real package managers in tests)
-    let e =
-        Env::with_repo("[modules.base.install]\nrun = [\"pwd > ran.txt\", \"pwd > ran.txt\"]\n");
-    e.ok(&["install"]);
-    let pwd = fs::read_to_string(e.repo.join("ran.txt")).unwrap();
+// ------------------------------------------------------------------ V14
+
+#[test]
+fn v14_invalid_manifest_is_rejected_before_any_action() {
+    let e = Env::standard();
+    put(&e.repo.join("base/.zshrc"), "z");
+    put(
+        &e.repo.join("dots.toml"),
+        "[profiles.full]\nmodules = [\"base\"]\ninstalls = [\"nope\"]\n",
+    );
+    let before = snapshot(&e.root);
+    let out = e.fail(&["link"]);
+    assert!(
+        out.contains("install `nope` has no [installs.nope]"),
+        "{out}"
+    );
+    assert_eq!(snapshot(&e.root), before);
+
+    // a module folder missing after a fresh clone (git drops empty dirs) only warns
+    put(
+        &e.repo.join("dots.toml"),
+        "[profiles.full]\nmodules = [\"base\", \"missing\"]\n",
+    );
+    let out = e.ok(&["link"]);
+    assert!(out.contains("folder `missing/` is missing"), "{out}");
+    assert!(is_link(&e.home.join(".zshrc")));
+}
+
+// ------------------------------------------------------------------ V15
+
+#[test]
+fn v15_profiles_come_from_config_only() {
+    let e = Env::new();
+    assert!(e.fail(&["status"]).contains("dots init"));
+    put(&e.repo.join("dots.toml"), MANIFEST);
+    for d in ["base", "extended", "windows"] {
+        fs::create_dir_all(e.repo.join(d)).unwrap();
+    }
+    put(&e.repo.join("base/.zshrc"), "z");
+    put(&e.repo.join("extended/.ext"), "x");
+
+    // no --profile: `when` suggests (min is "always"; never is windows-only)
+    let out = e.ok(&["init", "--no-install"]);
+    assert!(out.contains("wrote"), "{out}");
+    let cfg = fs::read_to_string(e.config_path()).unwrap();
+    assert!(cfg.contains("profiles = [\"min\"]"), "{cfg}");
+    assert!(is_link(&e.home.join(".zshrc")) && !e.home.join(".ext").exists());
+
+    let out = e.fail(&["init"]);
+    assert!(out.contains("already set up"), "{out}");
+
+    e.set_config(&["ful"], false);
+    let out = e.fail(&["status"]);
+    assert!(
+        out.contains("unknown profile `ful`") && out.contains("available: full, min, never"),
+        "{out}"
+    );
+    e.set_config(&["full"], false);
+    e.ok(&["link"]);
+    assert!(is_link(&e.home.join(".ext")));
+}
+
+// ------------------------------------------------------------------ V16 + V17
+
+const SCRIPTED: &str = "[profiles.full]\nmodules = [\"base\"]\n";
+
+fn marker_script(e: &Env) {
+    put(
+        &e.repo.join("setup/base.sh"),
+        "check() { test -e \"$DOTS_REPO/ran\"; }\napply() { pwd > ran; }\n",
+    );
+}
+
+#[test]
+fn v16_setup_script_runs_in_repo_and_is_idempotent() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    marker_script(&e);
+    e.set_config(&["full"], true);
+    let out = e.ok(&["install"]);
+    assert!(
+        out.contains("setup/base.sh") && out.contains("applied"),
+        "{out}"
+    );
+    let pwd = fs::read_to_string(e.repo.join("ran")).unwrap();
     assert_eq!(Path::new(pwd.trim()).canonicalize().unwrap(), e.repo);
+    let out = e.ok(&["install"]);
+    assert!(out.contains("ok (already set up)"), "{out}");
+
+    put(
+        &e.repo.join("setup/base.sh"),
+        "check() { false; }\napply() { :; }\n",
+    );
+    let out = e.fail(&["install"]);
+    assert!(out.contains("check still fails after apply"), "{out}");
+}
+
+#[test]
+fn v17_installs_false_skips_sync_install_but_not_explicit_install() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    marker_script(&e);
+    let out = e.ok(&["sync", "--install"]);
+    assert!(out.contains("installs = false"), "{out}");
+    assert!(!e.repo.join("ran").exists());
+    let out = e.ok(&["install"]);
+    assert!(out.contains("running because you asked"), "{out}");
+    assert!(e.repo.join("ran").exists());
+}
+
+#[test]
+fn add_setup_creates_working_template() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let out = e.fail(&["add-setup", "nope"]);
+    assert!(out.contains("known: base"), "{out}");
+    e.ok(&["add-setup", "base"]);
+    assert!(e.repo.join("setup/base.sh").is_file());
+    e.fail(&["add-setup", "base"]);
+    let out = e.ok(&["install"]);
+    assert!(out.contains("applied"), "{out}");
+}
+
+#[test]
+fn config_shows_and_validates_after_edit() {
+    let e = Env::standard();
+    let out = e.ok(&["config"]);
+    assert!(
+        out.contains("profiles = [\"full\"]")
+            && out.contains("available profiles: full, min, never")
+            && out.contains("config ok"),
+        "{out}"
+    );
+    let editor = e.root.join("editor.sh");
+    put(&editor, "printf 'profiles = [\"bogus\"]\\n' > \"$1\"\n");
+    let out = e
+        .cmd(&["config", "edit"])
+        .env("EDITOR", format!("sh {}", editor.display()))
+        .env_remove("VISUAL")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o_err(&out)).into_owned();
+    assert!(
+        !out.status.success() && text.contains("unknown profile `bogus`"),
+        "{text}"
+    );
+}
+
+fn o_err(o: &Output) -> Vec<u8> {
+    [o.stdout.clone(), o.stderr.clone()].concat()
 }
 
 // ------------------------------------------------------------------ V11
 
 #[test]
 fn v11_add_refusals_and_happy_path() {
-    let e = Env::with_repo("[modules.base]\n");
+    let e = Env::with_repo(
+        "[profiles.full]\nmodules = [\"base\", \"shell\"]\n[profiles.off]\nmodules = [\"work\"]\n",
+        &["base", "shell", "work"],
+    );
     put(&e.root.join("outside"), "o");
     let outside = e.root.join("outside");
     e.fail(&["add", outside.to_str().unwrap(), "-m", "base"]);
@@ -427,9 +606,9 @@ fn v11_add_refusals_and_happy_path() {
     assert_eq!(snapshot(&e.root), before);
 
     put(&e.home.join(".config/fish/config.fish"), "fish");
-    let out = e.ok(&["add", ".config/fish", "--module", "shell"]);
-    assert!(out.contains("declared [modules.shell]"), "{out}");
-    assert!(e.manifest().contains("[modules.shell]"));
+    let out = e.fail(&["add", ".config/fish", "--module", "work"]);
+    assert!(out.contains("not active"), "{out}");
+    e.ok(&["add", ".config/fish", "--module", "shell"]);
     assert!(is_link(&e.home.join(".config/fish/config.fish")));
     assert_eq!(
         fs::read_to_string(e.repo.join("shell/.config/fish/config.fish")).unwrap(),
@@ -451,6 +630,11 @@ fn greenfield_init_then_sync_commits() {
     let e = Env::new();
     e.ok(&["init"]);
     assert!(e.repo.join(".git").is_dir() && e.repo.join("base").is_dir());
+    assert!(
+        fs::read_to_string(e.config_path())
+            .unwrap()
+            .contains("profiles = [\"base\"]")
+    );
     assert!(e.repo.join("README.md").exists());
     let out = e.ok(&["sync", "-m", "first"]);
     assert!(out.contains("committed: first"), "{out}");
@@ -459,7 +643,7 @@ fn greenfield_init_then_sync_commits() {
 
 #[test]
 fn sync_pushes_and_second_machine_clones() {
-    let a = Env::with_repo(MANIFEST);
+    let a = Env::standard();
     put(&a.repo.join("base/.zshrc"), "z");
     let bare = a.root.join("remote.git");
     a.git(
@@ -482,7 +666,13 @@ fn sync_pushes_and_second_machine_clones() {
     a.ok(&["-y"]);
 
     let b = Env::new();
-    b.ok(&["init", bare.to_str().unwrap(), "--profile", "full"]);
+    b.ok(&[
+        "init",
+        bare.to_str().unwrap(),
+        "--profile",
+        "full",
+        "--no-install",
+    ]);
     assert_eq!(fs::read_to_string(b.home.join(".vimrc")).unwrap(), "v");
     assert!(is_link(&b.home.join(".zshrc")));
 }
@@ -494,20 +684,26 @@ fn init_infers_manifest_for_existing_dir() {
         fs::create_dir_all(e.repo.join(d)).unwrap();
     }
     let out = e.ok(&["init"]);
-    assert!(out.contains("base, linux-arch, mac"), "{out}");
+    assert!(
+        out.contains("base, linux-arch, mac") && out.contains("review"),
+        "{out}"
+    );
+    assert!(!e.config_path().exists());
     let m = e.manifest();
     assert!(
-        m.contains("[modules.linux-arch]") && m.contains("has_cmd = \"pacman\""),
+        m.contains("[profiles.linux-arch]") && m.contains("has_cmd = \"pacman\""),
         "{m}"
     );
-    assert!(!m.contains("[modules.scripts]"));
+    assert!(!m.contains("scripts"));
+    e.ok(&["init", "--no-install"]);
+    assert!(e.config_path().exists());
 }
 
 // ------------------------------------------------------------------ I.cli
 
 #[test]
 fn global_dir_flag_works_with_subcommands() {
-    let e = Env::with_repo(MANIFEST);
+    let e = Env::standard();
     let other = e.root.join("elsewhere");
     fs::rename(&e.repo, &other).unwrap();
     let d = other.to_str().unwrap();
