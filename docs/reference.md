@@ -1,0 +1,66 @@
+# Reference
+
+## Repo layout
+
+| Path | Purpose |
+| --- | --- |
+| `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is linked. |
+| `dots.toml` | Profiles, packages, installs |
+| `setup/<name>.sh` | Setup script for the module or install `<name>` |
+
+## dots.toml
+
+```toml
+ignore = [".backup"]                 # extra globs; .git, .gitkeep, .DS_Store always ignored
+
+[profiles.base]
+when = "always"                      # suggested on every machine
+modules = ["base"]
+
+[profiles.arch]
+when = { os = "linux", has_cmd = "pacman" }
+modules = ["linux-arch"]
+installs = ["linux"]
+
+[profiles.full]                      # no `when`: picked by hand
+modules = ["extended"]
+
+[modules.linux-arch]
+pacman = ["fish", "neovim"]
+mise = ["carapace"]                  # GitHub-release tools, no root needed
+
+[installs.linux]                     # packages and/or setup/linux.sh, no folder
+```
+
+- **Profiles** list modules and installs. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
+- **Packages**: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`, each installed by exactly that manager. `apt-get update` runs first; a failed batch is retried per package and every failure reported; missing managers are skipped.
+- **Names** are unique: either a module or an install.
+
+## Machine config
+
+`~/.config/dots/config.toml`, written once by `dots init`, edited with `dots config`:
+
+```toml
+repo = "~/.files"
+profiles = ["base", "mac", "full"]
+installs = true        # false: link and sync only
+```
+
+## Setup scripts
+
+`setup/<name>.sh` runs on `dots install` and `dots init` after all packages, from the repo root, with `DOTS_REPO` and `DOTS_OS` set:
+
+```bash
+check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional: 0 = done
+apply() { chsh -s "$(command -v fish)"; }
+```
+
+`check` passes → skip. Otherwise `apply` runs (stops at its first failing command) and `check` must pass after. Without `check`, `apply` runs every time. Results: `ok`, `applied`, `failed`; one failure never stops the others. Scripts matching no module or install are reported.
+
+## Safety
+
+- Absolute, file-level links; every change is an atomic rename.
+- Plan → decide → apply: foreign symlinks, folders in the way, or duplicate files stop everything before the first change; all conflicts are decided before any is applied.
+- `[a]dopt` takes the `$HOME` version into the repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip`; uppercase applies to all.
+- Identical copies (apps replacing links on save) silently become links again.
+- Unneeded links are removed and empty folders pruned, never `~` or `~/.config`. `dots unlink` only touches links dots created.
