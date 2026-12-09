@@ -17,14 +17,13 @@ sha() {
 
 mac_arm=$(sha aarch64-apple-darwin)
 mac_intel=$(sha x86_64-apple-darwin)
-linux_arm=$(sha aarch64-unknown-linux-gnu)
-linux_intel=$(sha x86_64-unknown-linux-gnu)
+linux_arm=$(sha aarch64-unknown-linux-musl)
+linux_intel=$(sha x86_64-unknown-linux-musl)
 
 cat <<RUBY
 class Dots < Formula
   desc "Dotfiles manager: file-level symlinks, profiles, packages and git sync"
   homepage "https://github.com/$repo"
-  version "$version"
   license "MIT"
 
   on_macos do
@@ -40,11 +39,11 @@ class Dots < Formula
 
   on_linux do
     on_arm do
-      url "$base/dots-$tag-aarch64-unknown-linux-gnu.tar.gz"
+      url "$base/dots-$tag-aarch64-unknown-linux-musl.tar.gz"
       sha256 "$linux_arm"
     end
     on_intel do
-      url "$base/dots-$tag-x86_64-unknown-linux-gnu.tar.gz"
+      url "$base/dots-$tag-x86_64-unknown-linux-musl.tar.gz"
       sha256 "$linux_intel"
     end
   end

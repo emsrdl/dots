@@ -14,7 +14,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Daily `dots` never installs. Installs run on `dots init` and `dots install`.
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
-- Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
+- Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64 as static musl binaries) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
 - Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release.
 - Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
 

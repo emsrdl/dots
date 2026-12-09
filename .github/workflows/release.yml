@@ -40,10 +40,11 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
+          # musl: static binaries that run on any Linux, whatever its glibc
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ needs.release-please.outputs.tag }}
@@ -55,6 +56,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         run: |
@@ -101,7 +104,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: emsrdl/homebrew-tap
+          # Either a deploy key on the tap or RELEASE_PLEASE_TOKEN with access to it.
           ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           path: tap
       - name: Write formula
         run: |
