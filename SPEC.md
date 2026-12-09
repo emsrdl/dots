@@ -91,7 +91,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T13 | x | `src/install.rs` v2: `cask:`, `apt-get update`, per-package retry, `mise`, setup-script protocol, injectable runner | I.manifest, I.setup, V1, V10, V16, V17 |
 | T14 | x | CLI v2 in `src/main.rs`: init flow, `config`/`config edit`, `add-setup`, `sync --install`, status | I.cli, V1, V15, V17 |
 | T15 | x | Update unit + integration tests for v2 (V14–V17 named tests) | V1–V17 |
-| T16 | . | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
+| T16 | x | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
 | T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
 
 ## §B

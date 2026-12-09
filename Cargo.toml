@@ -5,7 +5,6 @@ edition = "2024"
 description = "Fast, transparent dotfiles manager with OS/profile rules, atomic-write conflict healing, and 1-command git sync"
 license = "MIT"
 repository = "https://github.com/emsrdl/dots"
-homepage = "https://github.com/emsrdl/dots"
 keywords = ["dotfiles", "cli", "symlink", "stow", "config"]
 categories = ["command-line-utilities", "filesystem"]
 
