@@ -15,7 +15,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
 - Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64 as static musl binaries) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
-- Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release; its release PR auto-merges once checks pass.
+- Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release; the maintainer merges the release PR to ship.
 - Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
 
 ## §I
@@ -118,6 +118,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T32 | x | Workflow hardening: actions pinned to commit SHAs, least-privilege `permissions` per job, no persisted checkout credentials where unneeded, build provenance attestations, Dependabot (actions + cargo, grouped, conventional prefixes) | — |
 | T33 | x | `add config` keeps machine-local overrides (`local.*`, `*.local`) out of the repo | I.cli, V11 |
 | T34 | x | Release PR auto-merges (squash) when checks pass; requires repo setting *Allow auto-merge*; repo variable `RELEASE_AUTO_MERGE=false` switches to manual | — |
+| T35 | x | Revert T34: release PRs are merged by hand (overview, batching, fewer moving parts) | — |
 
 ## §B
 | id | date | cause | fix |
