@@ -69,9 +69,10 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T6 | x | Implement `src/git.rs` (system `git` wrapper: clone, init, pull `--autostash`, status, add/commit, ahead count, diffstat summary, push, no-remote handling) | I.cli, V1, V12 |
 | T7 | x | Wire `src/main.rs` (`clap` CLI for default sync, `sync`, `link`, `install`, `status`, `init`, `config`, `add`, `unlink`) | I.cli, V1, V12 |
 | T8 | x | Add unit & integration test suite (`tests/` with `tempfile` isolated `HOME`) covering V1–V11 | V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12 |
-| T9 | . | Read-only smoke test against real `~/.files` (`dots --dir ~/.files status`, `dots --dir ~/.files link --dry`) | V1, V6, V8 |
+| T9 | ~ | Read-only smoke test against real `~/.files` (`dots --dir ~/.files status`, `dots --dir ~/.files link --dry`) | V1, V6, V8 |
 
 ## §B
 | id | date | cause | fix |
 | --- | --- | --- | --- |
 | B1 | 2026-12-09 | `git status` during `--dry`/`status` rewrote racily-clean `.git/index` (timing-dependent) → V1 broken | V13 |
+| B2 | 2026-12-09 | clap `args_conflicts_with_subcommands` also rejected global `--dir` before a subcommand (`dots --dir X status`) → I.cli broken | I.cli (test `global_dir_flag_works_with_subcommands`) |

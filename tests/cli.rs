@@ -502,3 +502,21 @@ fn init_infers_manifest_for_existing_dir() {
     );
     assert!(!m.contains("[modules.scripts]"));
 }
+
+// ------------------------------------------------------------------ I.cli
+
+#[test]
+fn global_dir_flag_works_with_subcommands() {
+    let e = Env::with_repo(MANIFEST);
+    let other = e.root.join("elsewhere");
+    fs::rename(&e.repo, &other).unwrap();
+    let d = other.to_str().unwrap();
+    e.fail(&["status"]);
+    e.ok(&["--dir", d, "status"]);
+    e.ok(&["status", "--dir", d]);
+    e.ok(&["--dir", d, "link", "--dry"]);
+    e.ok(&["--dir", d, "--dry"]);
+    // sync-only flags make no sense with another subcommand
+    let out = e.fail(&["-y", "link"]);
+    assert!(out.contains("only apply to sync"), "{out}");
+}

@@ -23,8 +23,7 @@ use crate::util::Os;
 #[command(
     name = "dots",
     version,
-    about = "Dotfiles via file-level symlinks, OS/profile modules, and 1-command git sync",
-    args_conflicts_with_subcommands = true
+    about = "Dotfiles via file-level symlinks, OS/profile modules, and 1-command git sync"
 )]
 struct Cli {
     /// Dotfiles repo (default: machine config `repo`, else ~/.files)
@@ -106,14 +105,14 @@ enum ConfigCmd {
     },
 }
 
-#[derive(Args, Clone, Copy, Default)]
+#[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
 struct Dry {
     /// Strictly read-only preview
     #[arg(long = "dry", visible_alias = "dry-run")]
     dry: bool,
 }
 
-#[derive(Args, Clone, Default)]
+#[derive(Args, Clone, Default, PartialEq, Eq)]
 struct SyncArgs {
     #[command(flatten)]
     dry: Dry,
@@ -133,7 +132,7 @@ struct SyncArgs {
     on_conflict: ConflictArg,
 }
 
-#[derive(ValueEnum, Clone, Copy, Default)]
+#[derive(ValueEnum, Clone, Copy, Default, PartialEq, Eq)]
 enum ConflictArg {
     #[default]
     Prompt,
@@ -526,6 +525,12 @@ fn cmd_add(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    // Top-level flags are the implicit `sync`; `--dir` stays global.
+    if cli.cmd.is_some() && cli.sync != SyncArgs::default() {
+        bail!(
+            "-y/-m/--dry/--install/--on-conflict before a subcommand only apply to sync; put them after the subcommand"
+        );
+    }
     let app = App::new(cli.dir.as_deref())?;
     match cli.cmd {
         None => cmd_sync(&app, &cli.sync),
