@@ -20,10 +20,10 @@ dots reads `$HOME` from the environment, so `HOME=$(mktemp -d) cargo run -- init
 
 Releases are automatic ([release-please](https://github.com/googleapis/release-please)):
 
-1. After a `feat:` or `fix:` merge, the release bot opens a release PR with the next version in `Cargo.toml` and new `CHANGELOG.md` entries (never edit either by hand), and turns on auto-merge.
-2. Once its checks pass, the release PR merges itself: that tags `vX.Y.Z` and creates the GitHub release; `.github/workflows/release.yml` builds macOS (arm64, x86_64) and static Linux (x86_64, arm64) binaries, attests their provenance, attaches them with `SHA256SUMS`, and updates the formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
+1. After a `feat:` or `fix:` merge, the release bot opens (or updates) a release PR with the next version in `Cargo.toml` and new `CHANGELOG.md` entries. It collects everything until you merge it; never edit either by hand.
+2. Merging the release PR tags `vX.Y.Z` and creates the GitHub release; `.github/workflows/release.yml` builds macOS (arm64, x86_64) and static Linux (x86_64, arm64) binaries, attests their provenance, attaches them with `SHA256SUMS`, and updates the formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
 
-Requires the repository setting *Allow auto-merge*. To release by hand instead, set the repository variable `RELEASE_AUTO_MERGE=false` (`gh variable set RELEASE_AUTO_MERGE --body false`) and merge release PRs yourself. Repository secrets for the release workflow:
+Repository secrets for the release workflow:
 
 | Secret | Token scope |
 | --- | --- |
