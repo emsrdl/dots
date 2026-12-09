@@ -36,6 +36,13 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      # Ship without a manual step: the release PR merges itself once its checks pass.
+      - name: Auto-merge the release PR
+        if: steps.rp.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PR: ${{ fromJSON(steps.rp.outputs.pr).number }}
+        run: gh pr merge "$PR" --auto --squash --repo "$GITHUB_REPOSITORY"
 
   build:
     name: Build (${{ matrix.target }})
