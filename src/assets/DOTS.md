@@ -6,12 +6,12 @@ This repo is managed with [dots](https://github.com/emsrdl/dots). Files in modul
 
 | Path | What it is |
 | --- | --- |
-| `<module>/` | A folder mirroring `$HOME`: `base/.config/fish/config.fish` → `~/.config/fish/config.fish`. Every file is linked. |
+| `modules/<name>/` | A folder mirroring `$HOME`: `modules/base/.config/fish/config.fish` → `~/.config/fish/config.fish`. Every file is linked. |
 | `dots.toml` | Profiles (which modules/installs a machine gets) and packages per module/install |
 | `setup/<name>.sh` | Optional setup script for a module or install |
 | `~/.config/dots/config.toml` | This machine's profiles (not in the repo) |
 
-Other top-level folders (`assets/`, `docs/` …) are never linked.
+Nothing outside `modules/` is ever linked (`assets/`, `docs/` …).
 
 ## Commands
 
@@ -24,7 +24,7 @@ dots status [-v]            # what is active, what would change
 dots config                 # edit this machine's profiles
 
 dots add config ~/.config/fish -m base   # move a config into a module and link it
-dots add module work --profile mac       # new module folder, added to a profile
+dots add module work --profile mac       # new modules/work/, added to a profile
 dots add setup mac                       # create setup/mac.sh
 
 dots unlink [--copy]        # remove dots' links (--copy: leave real files)
@@ -48,7 +48,7 @@ modules = ["mac"]
 [profiles.desktop]            # no `when`: chosen by hand
 installs = ["hyprland"]
 
-[modules.mac]                 # packages for module mac/
+[modules.mac]                 # packages for modules/mac/
 brew = ["fish", "cask:ghostty"]
 
 [installs.hyprland]           # packages only, no folder

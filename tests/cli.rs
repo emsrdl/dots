@@ -118,7 +118,7 @@ impl Env {
         let e = Env::new();
         put(&e.repo.join("dots.toml"), manifest);
         for d in dirs {
-            fs::create_dir_all(e.repo.join(d)).unwrap();
+            fs::create_dir_all(e.repo.join("modules").join(d)).unwrap();
         }
         e.ok(&["init", "--profile", "full", "--no-install"]);
         e
@@ -192,12 +192,12 @@ brew = ["git"]
 #[test]
 fn v1_v13_dry_run_and_status_are_strictly_read_only() {
     let e = Env::standard();
-    put(&e.repo.join("base/.zshrc"), "z");
-    put(&e.repo.join("base/.same"), "s");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
+    put(&e.repo.join("modules/base/.same"), "s");
     put(&e.home.join(".same"), "s");
-    put(&e.repo.join("base/.conf"), "repo");
+    put(&e.repo.join("modules/base/.conf"), "repo");
     put(&e.home.join(".conf"), "home");
-    put(&e.repo.join("extended/.config/x/y"), "y");
+    put(&e.repo.join("modules/extended/.config/x/y"), "y");
     // git repo with an upstream and uncommitted changes
     let bare = e.root.join("remote.git");
     e.git(
@@ -212,9 +212,9 @@ fn v1_v13_dry_run_and_status_are_strictly_read_only() {
     e.git(&e.repo, &["add", "-A"]);
     e.git(&e.repo, &["commit", "-qm", "init"]);
     e.git(&e.repo, &["push", "-qu", "origin", "main"]);
-    put(&e.repo.join("base/.dirty"), "d");
+    put(&e.repo.join("modules/base/.dirty"), "d");
     // make the index stat-stale so a non-read-only `git status` would rewrite it
-    let f = e.repo.join("base/.zshrc");
+    let f = e.repo.join("modules/base/.zshrc");
     fs::write(&f, "z").unwrap();
 
     let before = (snapshot(&e.root), snapshot(&bare));
@@ -243,11 +243,11 @@ fn v1_v13_dry_run_and_status_are_strictly_read_only() {
 #[test]
 fn v2_hard_errors_block_all_mutations() {
     let e = Env::standard();
-    put(&e.repo.join("base/.would-create"), "c");
-    put(&e.repo.join("base/.foreign"), "f");
+    put(&e.repo.join("modules/base/.would-create"), "c");
+    put(&e.repo.join("modules/base/.foreign"), "f");
     symlink("/etc/hosts", e.home.join(".foreign")).unwrap();
-    put(&e.repo.join("base/.dup"), "1");
-    put(&e.repo.join("extended/.dup"), "2");
+    put(&e.repo.join("modules/base/.dup"), "1");
+    put(&e.repo.join("modules/extended/.dup"), "2");
     let before = snapshot(&e.root);
     let out = e.fail(&["link"]);
     assert!(
@@ -263,8 +263,8 @@ fn v2_hard_errors_block_all_mutations() {
 #[test]
 fn v3_conflict_without_tty_or_with_abort_changes_nothing() {
     let e = Env::standard();
-    put(&e.repo.join("base/.would-create"), "c");
-    put(&e.repo.join("base/.conf"), "repo\n");
+    put(&e.repo.join("modules/base/.would-create"), "c");
+    put(&e.repo.join("modules/base/.conf"), "repo\n");
     put(&e.home.join(".conf"), "home\n");
     let before = snapshot(&e.root);
     e.fail(&["link"]);
@@ -278,7 +278,7 @@ fn v3_conflict_without_tty_or_with_abort_changes_nothing() {
 #[test]
 fn v4_identical_files_heal_silently() {
     let e = Env::standard();
-    put(&e.repo.join("base/.config/app/settings.json"), "{}");
+    put(&e.repo.join("modules/base/.config/app/settings.json"), "{}");
     put(&e.home.join(".config/app/settings.json"), "{}");
     let out = e.ok(&["link"]);
     assert!(out.contains("heal"), "{out}");
@@ -290,16 +290,16 @@ fn v4_identical_files_heal_silently() {
 #[test]
 fn v5_adopt_and_restore() {
     let e = Env::standard();
-    put(&e.repo.join("base/.a"), "repo\n");
+    put(&e.repo.join("modules/base/.a"), "repo\n");
     put(&e.home.join(".a"), "home\n");
     e.ok(&["link", "--on-conflict", "adopt"]);
     assert_eq!(
-        fs::read_to_string(e.repo.join("base/.a")).unwrap(),
+        fs::read_to_string(e.repo.join("modules/base/.a")).unwrap(),
         "home\n"
     );
     assert!(is_link(&e.home.join(".a")));
 
-    put(&e.repo.join("base/.r"), "repo\n");
+    put(&e.repo.join("modules/base/.r"), "repo\n");
     put(&e.home.join(".r"), "home\n");
     e.ok(&["link", "--on-conflict", "restore"]);
     assert_eq!(fs::read_to_string(e.home.join(".r")).unwrap(), "repo\n");
@@ -316,7 +316,7 @@ fn v5_adopt_and_restore() {
 #[test]
 fn v5_dry_run_shows_diff() {
     let e = Env::standard();
-    put(&e.repo.join("base/.d"), "one\ntwo\n");
+    put(&e.repo.join("modules/base/.d"), "one\ntwo\n");
     put(&e.home.join(".d"), "one\nthree\n");
     let out = e.ok(&["link", "--dry"]);
     assert!(out.contains("-two") && out.contains("+three"), "{out}");
@@ -327,21 +327,21 @@ fn v5_dry_run_shows_diff() {
 #[test]
 fn v6_relative_stow_links_normalized_foreign_untouched() {
     let e = Env::standard();
-    put(&e.repo.join("base/.config/tmux/tmux.conf"), "t");
+    put(&e.repo.join("modules/base/.config/tmux/tmux.conf"), "t");
     fs::create_dir_all(e.home.join(".config/tmux")).unwrap();
     symlink(
-        "../../.files/base/.config/tmux/tmux.conf",
+        "../../.files/modules/base/.config/tmux/tmux.conf",
         e.home.join(".config/tmux/tmux.conf"),
     )
     .unwrap();
     // dangling relative stow link into the repo for a file that was deleted
-    symlink(".files/base/.gone", e.home.join(".gone")).unwrap();
+    symlink(".files/modules/base/.gone", e.home.join(".gone")).unwrap();
     symlink("/etc/hosts", e.home.join(".foreign")).unwrap();
 
     e.ok(&["link"]);
     assert_eq!(
         fs::read_link(e.home.join(".config/tmux/tmux.conf")).unwrap(),
-        e.repo.join("base/.config/tmux/tmux.conf")
+        e.repo.join("modules/base/.config/tmux/tmux.conf")
     );
     e.ok(&["unlink"]);
     assert!(!e.home.join(".config/tmux").exists());
@@ -350,13 +350,38 @@ fn v6_relative_stow_links_normalized_foreign_untouched() {
     assert!(is_link(&e.home.join(".gone")));
 }
 
+#[test]
+fn v6_links_into_old_layout_are_repointed_to_modules() {
+    let e = Env::standard();
+    put(&e.repo.join("modules/base/.config/tmux/tmux.conf"), "t");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
+    fs::create_dir_all(e.home.join(".config/tmux")).unwrap();
+    // links from before the move into modules/: now dangling, but into the repo
+    symlink(
+        "../../.files/base/.config/tmux/tmux.conf",
+        e.home.join(".config/tmux/tmux.conf"),
+    )
+    .unwrap();
+    symlink(e.repo.join("base/.zshrc"), e.home.join(".zshrc")).unwrap();
+    let out = e.ok(&["link"]);
+    assert!(
+        out.contains("normalize 2") && out.contains("conflicts 0"),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_link(e.home.join(".config/tmux/tmux.conf")).unwrap(),
+        e.repo.join("modules/base/.config/tmux/tmux.conf")
+    );
+    assert_eq!(fs::read_to_string(e.home.join(".zshrc")).unwrap(), "z");
+}
+
 // ------------------------------------------------------------------ V7
 
 #[test]
 fn v7_profile_switch_unlinks_and_prunes() {
     let e = Env::standard();
-    put(&e.repo.join("base/.zshrc"), "z");
-    put(&e.repo.join("extended/.config/deep/er/f"), "f");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
+    put(&e.repo.join("modules/extended/.config/deep/er/f"), "f");
     put(&e.home.join(".config/keep/mine"), "m");
     e.ok(&["link"]);
     assert!(is_link(&e.home.join(".config/deep/er/f")));
@@ -369,7 +394,7 @@ fn v7_profile_switch_unlinks_and_prunes() {
     assert!(is_link(&e.home.join(".zshrc")));
 
     // deleting a repo file removes its link too
-    fs::remove_file(e.repo.join("base/.zshrc")).unwrap();
+    fs::remove_file(e.repo.join("modules/base/.zshrc")).unwrap();
     e.ok(&["link"]);
     assert!(!e.home.join(".zshrc").exists() && !is_link(&e.home.join(".zshrc")));
     assert!(e.home.is_dir() && e.home.join(".config").is_dir());
@@ -380,10 +405,10 @@ fn v7_profile_switch_unlinks_and_prunes() {
 #[test]
 fn v8_ignored_paths_are_never_linked() {
     let e = Env::standard();
-    put(&e.repo.join("base/README.md"), "r");
-    put(&e.repo.join("base/.DS_Store"), "d");
-    put(&e.repo.join("base/.config/nvim/.git/HEAD"), "h");
-    put(&e.repo.join("base/.config/nvim/init.lua"), "i");
+    put(&e.repo.join("modules/base/README.md"), "r");
+    put(&e.repo.join("modules/base/.DS_Store"), "d");
+    put(&e.repo.join("modules/base/.config/nvim/.git/HEAD"), "h");
+    put(&e.repo.join("modules/base/.config/nvim/init.lua"), "i");
     e.ok(&["link"]);
     assert!(is_link(&e.home.join(".config/nvim/init.lua")));
     assert!(!e.home.join("README.md").exists());
@@ -396,7 +421,7 @@ fn v8_ignored_paths_are_never_linked() {
 #[test]
 fn v9_state_files_written_atomically() {
     let e = Env::standard();
-    put(&e.repo.join("base/.zshrc"), "z");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
     e.ok(&["link"]);
     let names = |d: &Path| -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(d)
@@ -443,7 +468,7 @@ fn v10_install_dry_dedups_packages() {
 #[test]
 fn v14_invalid_manifest_is_rejected_before_any_action() {
     let e = Env::standard();
-    put(&e.repo.join("base/.zshrc"), "z");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
     put(
         &e.repo.join("dots.toml"),
         "[profiles.full]\nmodules = [\"base\"]\ninstalls = [\"nope\"]\n",
@@ -462,7 +487,10 @@ fn v14_invalid_manifest_is_rejected_before_any_action() {
         "[profiles.full]\nmodules = [\"base\", \"missing\"]\n",
     );
     let out = e.ok(&["link"]);
-    assert!(out.contains("folder `missing/` is missing"), "{out}");
+    assert!(
+        out.contains("folder `modules/missing/` is missing"),
+        "{out}"
+    );
     assert!(is_link(&e.home.join(".zshrc")));
 }
 
@@ -474,10 +502,10 @@ fn v15_profiles_come_from_config_only() {
     assert!(e.fail(&["status"]).contains("dots init"));
     put(&e.repo.join("dots.toml"), MANIFEST);
     for d in ["base", "extended", "windows"] {
-        fs::create_dir_all(e.repo.join(d)).unwrap();
+        fs::create_dir_all(e.repo.join("modules").join(d)).unwrap();
     }
-    put(&e.repo.join("base/.zshrc"), "z");
-    put(&e.repo.join("extended/.ext"), "x");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
+    put(&e.repo.join("modules/extended/.ext"), "x");
 
     // no --profile: `when` suggests (min is "always"; never is windows-only)
     let out = e.ok(&["init", "--no-install"]);
@@ -578,7 +606,7 @@ fn config_shows_and_validates() {
 #[test]
 fn status_counts_by_default_lists_with_verbose() {
     let e = Env::standard();
-    put(&e.repo.join("base/.zshrc"), "z");
+    put(&e.repo.join("modules/base/.zshrc"), "z");
     let out = e.ok(&["status"]);
     assert!(
         out.contains("create 1") && out.contains("status -v") && !out.contains("~/.zshrc"),
@@ -615,14 +643,14 @@ fn v11_add_refusals_and_happy_path() {
     e.ok(&["add", "config", ".config/fish", "--module", "shell"]);
     assert!(is_link(&e.home.join(".config/fish/config.fish")));
     assert_eq!(
-        fs::read_to_string(e.repo.join("shell/.config/fish/config.fish")).unwrap(),
+        fs::read_to_string(e.repo.join("modules/shell/.config/fish/config.fish")).unwrap(),
         "fish"
     );
     let out = e.fail(&["add", "config", ".config/fish/config.fish", "-m", "shell"]);
     assert!(out.contains("already managed"), "{out}");
 
     put(&e.home.join(".gitconfig"), "home");
-    put(&e.repo.join("base/.gitconfig"), "repo");
+    put(&e.repo.join("modules/base/.gitconfig"), "repo");
     let out = e.fail(&["add", "config", ".gitconfig", "-m", "base"]);
     assert!(out.contains("already present"), "{out}");
 }
@@ -633,10 +661,10 @@ fn v11_add_refusals_and_happy_path() {
 fn v18_unlink_copy_materializes_files() {
     use std::os::unix::fs::PermissionsExt;
     let e = Env::standard();
-    put(&e.repo.join("base/.config/app/conf"), "c");
-    put(&e.repo.join("base/.bin/tool"), "#!/bin/sh");
+    put(&e.repo.join("modules/base/.config/app/conf"), "c");
+    put(&e.repo.join("modules/base/.bin/tool"), "#!/bin/sh");
     fs::set_permissions(
-        e.repo.join("base/.bin/tool"),
+        e.repo.join("modules/base/.bin/tool"),
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
@@ -676,7 +704,7 @@ fn add_module_creates_folder_and_extends_profile() {
     );
     let out = e.ok(&["add", "module", "work", "--profile", "full"]);
     assert!(out.contains("active on this machine"), "{out}");
-    assert!(e.repo.join("work/.gitkeep").is_file());
+    assert!(e.repo.join("modules/work/.gitkeep").is_file());
     let m = e.manifest();
     assert!(
         m.starts_with("# keep me\n") && m.contains("modules = [\"base\", \"work\"]"),
@@ -728,7 +756,7 @@ fn init_adds_guide_once_and_explains_flat_repos() {
 fn greenfield_init_then_sync_commits() {
     let e = Env::new();
     e.ok(&["init"]);
-    assert!(e.repo.join(".git").is_dir() && e.repo.join("base").is_dir());
+    assert!(e.repo.join(".git").is_dir() && e.repo.join("modules/base").is_dir());
     assert!(
         fs::read_to_string(e.config_path())
             .unwrap()
@@ -743,7 +771,7 @@ fn greenfield_init_then_sync_commits() {
 #[test]
 fn sync_pushes_and_second_machine_clones() {
     let a = Env::standard();
-    put(&a.repo.join("base/.zshrc"), "z");
+    put(&a.repo.join("modules/base/.zshrc"), "z");
     let bare = a.root.join("remote.git");
     a.git(
         &a.root,
@@ -759,7 +787,7 @@ fn sync_pushes_and_second_machine_clones() {
     assert!(is_link(&a.home.join(".zshrc")));
 
     // non-interactive without -y: commits but does not push
-    put(&a.repo.join("base/.vimrc"), "v");
+    put(&a.repo.join("modules/base/.vimrc"), "v");
     let out = a.ok(&[]);
     assert!(out.contains("not pushing"), "{out}");
     a.ok(&["-y"]);
@@ -780,14 +808,28 @@ fn sync_pushes_and_second_machine_clones() {
 fn init_infers_manifest_for_existing_dir() {
     let e = Env::new();
     for d in ["base", "mac", "linux-arch", "scripts"] {
-        fs::create_dir_all(e.repo.join(d)).unwrap();
+        put(&e.repo.join(d).join(format!(".{d}rc")), d);
     }
+    e.git(&e.repo, &["init", "-q", "-b", "main"]);
+    e.git(&e.repo, &["add", "-A"]);
+    e.git(&e.repo, &["commit", "-qm", "stow layout"]);
     let out = e.ok(&["init"]);
     assert!(
-        out.contains("base, linux-arch, mac") && out.contains("review"),
+        out.contains("base, linux-arch, mac") && out.contains("moved base/ → modules/base/"),
         "{out}"
     );
     assert!(!e.config_path().exists());
+    assert!(e.repo.join("modules/mac/.macrc").is_file() && !e.repo.join("mac").exists());
+    assert!(e.repo.join("scripts").is_dir(), "tooling folders stay");
+    let st = Command::new("git")
+        .args(["-C", e.repo.to_str().unwrap(), "status", "--porcelain"])
+        .output()
+        .unwrap();
+    let st = String::from_utf8_lossy(&st.stdout);
+    assert!(
+        st.contains("R  base/.baserc -> modules/base/.baserc"),
+        "{st}"
+    );
     let m = e.manifest();
     assert!(
         m.contains("[profiles.linux-arch]") && m.contains("has_cmd = \"pacman\""),
@@ -802,7 +844,7 @@ fn init_infers_manifest_for_existing_dir() {
 fn init_conflict_hint_is_actionable() {
     let e = Env::new();
     put(&e.repo.join("dots.toml"), SCRIPTED);
-    put(&e.repo.join("base/.gitconfig"), "repo\n");
+    put(&e.repo.join("modules/base/.gitconfig"), "repo\n");
     put(&e.home.join(".gitconfig"), "from gh auth login\n");
     let out = e.fail(&["init", "--no-install"]);
     assert!(
@@ -819,7 +861,7 @@ fn init_conflict_hint_is_actionable() {
 
     let e = Env::new();
     put(&e.repo.join("dots.toml"), SCRIPTED);
-    put(&e.repo.join("base/.gitconfig"), "repo\n");
+    put(&e.repo.join("modules/base/.gitconfig"), "repo\n");
     put(&e.home.join(".gitconfig"), "from gh auth login\n");
     e.ok(&[
         "init",

@@ -14,6 +14,12 @@ pub const MANIFEST: &str = "dots.toml";
 pub const GUIDE: &str = "DOTS.md";
 pub const GUIDE_TEXT: &str = include_str!("assets/DOTS.md");
 pub const SETUP_DIR: &str = "setup";
+pub const MODULES_DIR: &str = "modules";
+
+/// Folder of module `name`: `<repo>/modules/<name>`.
+pub fn module_dir(repo: &Path, name: &str) -> std::path::PathBuf {
+    repo.join(MODULES_DIR).join(name)
+}
 const BUILTIN_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,7 +209,7 @@ impl Manifest {
         }
         for (name, p) in &self.profiles {
             for m in &p.modules {
-                if !valid_name(m) || m == SETUP_DIR {
+                if !valid_name(m) {
                     bail!("profile `{name}`: invalid module name `{m}`");
                 }
                 if self.installs.contains_key(m) {
@@ -217,9 +223,6 @@ impl Manifest {
             }
         }
         for n in self.modules.keys() {
-            if n == SETUP_DIR {
-                bail!("`{SETUP_DIR}` is reserved for setup scripts");
-            }
             if self.installs.contains_key(n) {
                 bail!("`{n}` is declared as both a module and an install");
             }
@@ -236,9 +239,25 @@ impl Manifest {
     /// A missing module folder is only a link-time warning: git does not track
     /// empty dirs, so a fresh clone may lack one (§B.3).
     fn validate_repo(&self, repo: &Path) -> Result<()> {
+        if !repo.join(MODULES_DIR).is_dir() {
+            let at_root: Vec<&str> = self
+                .all_modules()
+                .into_iter()
+                .filter(|m| repo.join(m).is_dir())
+                .collect();
+            if !at_root.is_empty() {
+                bail!(
+                    "module folders belong in `{MODULES_DIR}/`; move them with `git -C {} mv {} {MODULES_DIR}/` (after `mkdir {MODULES_DIR}`)",
+                    repo.display(),
+                    at_root.join(" ")
+                );
+            }
+        }
         for i in self.installs.keys() {
-            if repo.join(i).exists() {
-                bail!("install `{i}` must not have a folder; use [modules.{i}] for config folders");
+            if module_dir(repo, i).exists() {
+                bail!(
+                    "install `{i}` must not have a folder `{MODULES_DIR}/{i}/`; use [modules.{i}] for config folders"
+                );
             }
         }
         Ok(())
@@ -322,8 +341,8 @@ impl Manifest {
 pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<String> {
     use toml_edit::{Array, DocumentMut, Item, Table, value};
     let m = Manifest::parse(src)?;
-    if !valid_name(module) || module == SETUP_DIR {
-        bail!("invalid module name `{module}` (use letters, digits, `-`, `_`; not `{SETUP_DIR}`)");
+    if !valid_name(module) {
+        bail!("invalid module name `{module}` (use letters, digits, `-`, `_`)");
     }
     if m.installs.contains_key(module) {
         bail!("`{module}` is already an install");
@@ -405,7 +424,7 @@ pub fn greenfield_manifest() -> String {
 }
 
 /// Top-level dirs that hold repo tooling, not `$HOME` mirrors.
-const NON_MODULE_DIRS: &[&str] = &["scripts", "assets", "docs", SETUP_DIR];
+const NON_MODULE_DIRS: &[&str] = &["scripts", "assets", "docs", SETUP_DIR, MODULES_DIR];
 
 fn infer_when(name: &str) -> Option<String> {
     if matches!(name, "base" | "common" | "shared" | "core") {
@@ -424,17 +443,37 @@ fn infer_when(name: &str) -> Option<String> {
     })
 }
 
-/// `dots.toml` for an existing repo: one profile per top-level folder.
-pub fn infer_manifest(repo: &Path) -> Result<(String, Vec<String>)> {
-    let mut names: Vec<String> = std::fs::read_dir(repo)?
+fn subdirs(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| !n.starts_with('.') && !NON_MODULE_DIRS.contains(&n.as_str()) && valid_name(n))
+        .filter(|n| !n.starts_with('.') && valid_name(n))
         .collect();
-    names.sort();
+    v.sort();
+    v
+}
+
+/// Module folders of a repo without `dots.toml`: `(names, already under modules/)`.
+/// Without `modules/`, top-level folders (stow layout) are the candidates.
+pub fn find_modules(repo: &Path) -> (Vec<String>, bool) {
+    let under = repo.join(MODULES_DIR);
+    if under.is_dir() {
+        return (subdirs(&under), true);
+    }
+    let names = subdirs(repo)
+        .into_iter()
+        .filter(|n| !NON_MODULE_DIRS.contains(&n.as_str()))
+        .collect();
+    (names, false)
+}
+
+/// `dots.toml` text with one profile per module.
+pub fn infer_manifest(names: &[String]) -> Result<String> {
     let mut out = String::new();
-    for n in &names {
+    for n in names {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -445,7 +484,7 @@ pub fn infer_manifest(repo: &Path) -> Result<(String, Vec<String>)> {
         out.push_str(&format!("modules = [\"{n}\"]\n"));
     }
     Manifest::parse(&out).context("inferred manifest is invalid")?;
-    Ok((out, names))
+    Ok(out)
 }
 
 pub fn starter_readme() -> String {
@@ -551,7 +590,6 @@ pacman = ["ghostty"]
             "[profiles.x]\nwhen = { profile = \"full\" }",
             "[profiles.x]\nmodulez = [\"a\"]",
             "[profiles.x]\ninstalls = [\"nope\"]",
-            "[profiles.x]\nmodules = [\"setup\"]",
             "[profiles.x]\nmodules = [\"../up\"]",
             "[profiles.x]\nmodules = [\"h\"]\n[installs.h]",
             "[modules.a]\n[installs.a]",
@@ -573,7 +611,7 @@ pacman = ["ghostty"]
         )
         .unwrap();
         Manifest::load(r).unwrap();
-        std::fs::create_dir(r.join("i")).unwrap();
+        std::fs::create_dir_all(r.join("modules/i")).unwrap();
         let e = format!("{:#}", Manifest::load(r).unwrap_err());
         assert!(e.contains("must not have a folder"), "{e}");
     }
@@ -627,7 +665,6 @@ pacman = ["ghostty"]
             ("work", Some("nope"), "unknown profile `nope`"),
             ("mac", None, "profile `mac` already exists"),
             ("tools", None, "already an install"),
-            ("setup", None, "invalid module name"),
             ("a b", None, "invalid module name"),
         ] {
             let e = add_module_to(src, name, prof).unwrap_err().to_string();
@@ -657,12 +694,13 @@ pacman = ["ghostty"]
         ] {
             std::fs::create_dir(tmp.path().join(d)).unwrap();
         }
-        let (src, n) = infer_manifest(tmp.path()).unwrap();
+        let (n, under) = find_modules(tmp.path());
+        assert!(!under);
         assert_eq!(
             n,
             vec!["base", "extended", "linux-arch", "linux-debian", "mac"]
         );
-        let m = Manifest::parse(&src).unwrap();
+        let m = Manifest::parse(&infer_manifest(&n).unwrap()).unwrap();
         assert_eq!(m.profiles["base"].when, Some(When::Always));
         assert_eq!(m.profiles["extended"].when, None);
         assert_eq!(
@@ -673,5 +711,20 @@ pacman = ["ghostty"]
             })
         );
         assert_eq!(m.profiles["mac"].modules, vec!["mac"]);
+
+        std::fs::create_dir_all(tmp.path().join("modules/work")).unwrap();
+        assert_eq!(find_modules(tmp.path()), (vec!["work".to_string()], true));
+    }
+
+    #[test]
+    fn v14_old_layout_gets_move_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        std::fs::write(r.join(MANIFEST), "[profiles.p]\nmodules = [\"base\"]\n").unwrap();
+        std::fs::create_dir(r.join("base")).unwrap();
+        let e = format!("{:#}", Manifest::load(r).unwrap_err());
+        assert!(e.contains("mv base modules/"), "{e}");
+        std::fs::create_dir_all(r.join("modules")).unwrap();
+        Manifest::load(r).unwrap();
     }
 }

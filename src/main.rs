@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::git::Git;
 use crate::linker::{Io, LinkOpts, Linker, OnConflict};
-use crate::manifest::{MANIFEST, Manifest, SETUP_DIR, Selection};
+use crate::manifest::{MANIFEST, MODULES_DIR, Manifest, SETUP_DIR, Selection, module_dir};
 use crate::state::Config;
 use crate::util::Os;
 
@@ -430,13 +430,14 @@ fn cmd_init(
         }
         git::clone(url, &repo)?;
     } else if !repo.exists() {
-        fs::create_dir_all(repo.join("base"))?;
+        let base = module_dir(&repo, "base");
+        fs::create_dir_all(&base)?;
         Git::new(&repo).init()?;
-        fs::write(repo.join("base/.gitkeep"), "")?;
+        fs::write(base.join(".gitkeep"), "")?;
         fs::write(repo.join(MANIFEST), manifest::greenfield_manifest())?;
         fs::write(repo.join("README.md"), manifest::starter_readme())?;
         println!(
-            "created {} (git, base/, {MANIFEST}, README.md)",
+            "created {} (git, {MODULES_DIR}/base/, {MANIFEST}, README.md)",
             repo.display()
         );
     } else if !repo.is_dir() {
@@ -450,20 +451,24 @@ fn cmd_init(
     }
 
     if !repo.join(MANIFEST).exists() {
-        let (src, names) = manifest::infer_manifest(&repo)?;
+        let (names, under_modules) = manifest::find_modules(&repo);
         if names.is_empty() {
             bail!(
-                "no module folders in {0}. dots links folders that mirror $HOME, e.g. base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `git -C {0} mv .zshrc .config base/`), then run `dots init` again",
+                "no module folders in {0}. dots links folders in {MODULES_DIR}/ that mirror $HOME, e.g. {MODULES_DIR}/base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `mkdir -p {0}/{MODULES_DIR}/base && git -C {0} mv .zshrc .config {MODULES_DIR}/base/`), then run `dots init` again",
                 repo.display()
             );
         }
+        let src = manifest::infer_manifest(&names)?;
+        if !under_modules {
+            move_into_modules(&repo, &names)?;
+        }
         state::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
         println!(
-            "wrote {} with one profile per folder: {}",
+            "wrote {} with one profile per module: {}",
             repo.join(MANIFEST).display(),
             names.join(", ")
         );
-        println!("review it, then run `dots init` again");
+        println!("review it (and `git status`), then run `dots init` again");
         return Ok(());
     }
 
@@ -526,6 +531,29 @@ fn cmd_init(
     if installs {
         heading("install");
         app.install(&m, &sel, false)?;
+    }
+    Ok(())
+}
+
+/// Stow-style repo: move top-level module folders into `modules/` (git-aware).
+fn move_into_modules(repo: &Path, names: &[String]) -> Result<()> {
+    fs::create_dir_all(repo.join(MODULES_DIR))?;
+    let git = Git::new(repo).is_repo();
+    for n in names {
+        let to = format!("{MODULES_DIR}/{n}");
+        let moved = git
+            && Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["mv", "-k", n, &to])
+                .status()
+                .is_ok_and(|s| s.success())
+            && !repo.join(n).exists();
+        if !moved {
+            fs::rename(repo.join(n), repo.join(&to))
+                .with_context(|| format!("moving {n}/ to {to}/"))?;
+        }
+        println!("moved {n}/ → {to}/");
     }
     Ok(())
 }
@@ -623,14 +651,14 @@ fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
     let path = app.repo.join(MANIFEST);
     let src = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let out = manifest::add_module_to(&src, name, profile)?;
-    let dir = app.repo.join(name);
+    let dir = module_dir(&app.repo, name);
     if dir.exists() && !dir.is_dir() {
         bail!("{} exists and is not a folder", dir.display());
     }
     if !dir.exists() {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(".gitkeep"), "")?;
-        println!("created {name}/");
+        println!("created {MODULES_DIR}/{name}/");
     }
     state::write_atomic(&path, out.as_bytes())?;
     let p = profile.unwrap_or(name);
@@ -640,7 +668,7 @@ fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
     }
     if app.cfg.profiles.iter().any(|x| x == p) {
         println!(
-            "active on this machine; put files in {name}/ or use `dots add config <path> -m {name}`"
+            "active on this machine; put files in {MODULES_DIR}/{name}/ or use `dots add config <path> -m {name}`"
         );
     } else {
         note(&format!(

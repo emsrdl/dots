@@ -21,7 +21,7 @@ cargo install --git https://github.com/emsrdl/dots
 
 | Thing | Where | What it does |
 | --- | --- | --- |
-| Module | `<repo>/<name>/` | A folder mirroring `$HOME`; every file in it is linked (`base/.config/fish/config.fish` → `~/.config/fish/config.fish`) |
+| Module | `<repo>/modules/<name>/` | A folder mirroring `$HOME`; every file in it is linked (`modules/base/.config/fish/config.fish` → `~/.config/fish/config.fish`). Nothing outside `modules/` is linked |
 | Install | `[installs.<name>]` in `dots.toml` | Packages without a folder (e.g. a desktop environment) |
 | Profile | `[profiles.<name>]` in `dots.toml` | A named set of modules and installs |
 | Setup script | `<repo>/setup/<name>.sh` | Anything packages can't do, for a module or install of the same name |
@@ -45,7 +45,7 @@ Non-interactive: `dots init <url> --profile base --profile mac -y [--no-install]
 ### Start from scratch
 
 ```bash
-dots init                                  # creates ~/.files: git, base/, dots.toml, README.md, DOTS.md
+dots init                                  # creates ~/.files: git, modules/base/, dots.toml, README.md, DOTS.md
 dots add config ~/.config/fish -m base     # move a config into the repo and link it back
 git -C ~/.files remote add origin git@github.com:you/dotfiles.git
 dots -y                                    # commit and push (sets the upstream)
@@ -54,16 +54,17 @@ dots -y                                    # commit and push (sets the upstream)
 ### Repo from GNU Stow or similar (folders mirroring `$HOME`)
 
 ```bash
-dots init git@github.com:you/dotfiles.git  # no dots.toml yet: writes one profile per folder and stops
-$EDITOR ~/.files/dots.toml                 # review: profiles, `when`, packages
+dots init git@github.com:you/dotfiles.git  # no dots.toml yet: moves folders into modules/ (git mv),
+                                           # writes one profile per module and stops
+$EDITOR ~/.files/dots.toml                 # review: profiles, `when`, packages; commit the move
 dots init                                  # now sets up the machine
 ```
 
-Existing stow links are recognised and rewritten as absolute links; nothing is copied or lost. Remove stow-specific files (`.stow-local-ignore`) when you like.
+Existing stow links (pointing at the old folder paths) are recognised and rewritten to the new absolute paths; nothing is copied or lost. Remove stow-specific files (`.stow-local-ignore`) when you like.
 
 ### Other layouts (dotfiles at the repo root, chezmoi `dot_` names, bare repos)
 
-dots needs module folders. Either move files into one (`git -C ~/.files mv .zshrc .config base/`), or start from scratch and take the real files from `$HOME` with `dots add config` (for chezmoi run `chezmoi apply` first). `dots init` explains this when it finds no module folders.
+dots needs module folders under `modules/`. Either move files into one (`mkdir -p ~/.files/modules/base && git -C ~/.files mv .zshrc .config modules/base/`), or start from scratch and take the real files from `$HOME` with `dots add config` (for chezmoi run `chezmoi apply` first). `dots init` explains this when it finds no module folders.
 
 ## Commands
 
@@ -78,7 +79,7 @@ One command per intent; flags only change how it works. For two things, run two 
 | `dots status` | Config, profiles, modules, installs, setup scripts, link counts, git. `-v` lists every pending change |
 | `dots config` | Edit this machine's config in `$EDITOR`, then validate it |
 | `dots add config <path> -m <module>` | Move a file/folder from `$HOME` into an active module and link it back. Warns about secrets/large files (`--force`) |
-| `dots add module <name> [--profile <p>]` | Create `<name>/` and add it to profile `<p>` (default: new profile `<name>`) |
+| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to profile `<p>` (default: new profile `<name>`) |
 | `dots add setup <name>` | Create `setup/<name>.sh` from a template |
 | `dots unlink` | Remove the links dots created. `--copy` leaves real copies instead, `--dry` |
 
