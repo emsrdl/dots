@@ -8,6 +8,6 @@
   cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
   ```
 - Workflow: never commit to `main`; one branch per change, pull request into `main`, squash merge. PR titles follow Conventional Commits (`feat:`, `fix:`, `feat!:`, `docs:`, `chore:`, `test:`, `ci:`, `refactor:`), checked in CI; the title becomes the commit message.
-- Versioning/releases: release-please (`release-please-config.json`, `.release-please-manifest.json`) derives the semver bump from those commits and keeps a release PR open; merging it tags `vX.Y.Z` and `.github/workflows/release.yml` builds, attaches binaries, and updates `emsrdl/homebrew-tap`. Never edit the version or `CHANGELOG.md` by hand.
+- Versioning/releases: release-please (`release-please-config.json`, `.release-please-manifest.json`) derives the semver bump from those commits and opens a release PR that auto-merges once checks pass; that merge tags `vX.Y.Z` and `.github/workflows/release.yml` builds, attaches binaries, and updates `emsrdl/homebrew-tap`. Never edit the version or `CHANGELOG.md` by hand.
 - Real installs on Linux: `tests/container/run.sh` (Docker) before changing `src/install.rs`.
 - Development, PR, and release details for humans: `CONTRIBUTING.md`. User docs: `README.md` (keep it focused on users).
