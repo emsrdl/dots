@@ -69,7 +69,7 @@ dots status             # overview
 dots config [edit]      # machine config
 dots add ~/.config/fish -m base
 dots add-setup mac      # create setup/mac.sh
-dots unlink             # remove all managed symlinks
+dots unlink [--copy]    # remove managed symlinks (--copy: leave real files)
 ```
 
 Conflicts: identical files are healed silently; diverging files show a diff and ask `[a]dopt` / `[r]estore` (backup first) / `[s]kip` / `[q]uit` before anything changes.

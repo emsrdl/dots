@@ -88,6 +88,9 @@ enum Cmd {
     Unlink {
         #[command(flatten)]
         dry: Dry,
+        /// Replace each link with a copy of its file (configs keep working without dots)
+        #[arg(long)]
+        copy: bool,
     },
 }
 
@@ -618,14 +621,27 @@ fn run() -> Result<()> {
             force,
         }) => cmd_add(&App::load(dir)?, &path, &module, force),
         Some(Cmd::AddSetup { name }) => cmd_add_setup(&App::load(dir)?, &name),
-        Some(Cmd::Unlink { dry }) => {
+        Some(Cmd::Unlink { dry, copy }) => {
             let app = App::load(dir)?;
             let m = app.manifest()?;
             let sel = app.selection(&m)?;
-            let n = Linker::new(&app.home, &app.repo, &m, &sel.modules)
-                .unlink_all(dry.dry, &mut io::stdout())?;
-            let verb = if dry.dry { "would remove" } else { "removed" };
-            println!("{verb} {n} link(s)");
+            let n = Linker::new(&app.home, &app.repo, &m, &sel.modules).unlink_all(
+                dry.dry,
+                copy,
+                &mut io::stdout(),
+            )?;
+            let verb = match (dry.dry, copy) {
+                (true, true) => "would replace",
+                (true, false) => "would remove",
+                (false, true) => "replaced",
+                (false, false) => "removed",
+            };
+            let what = if copy {
+                "link(s) with copies"
+            } else {
+                "link(s)"
+            };
+            println!("{verb} {n} {what}");
             Ok(())
         }
     }

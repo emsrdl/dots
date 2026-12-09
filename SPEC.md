@@ -52,7 +52,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots config` — print config path, content, available profiles. `dots config edit` — open in `$VISUAL`/`$EDITOR`/`vi`, then validate.
 - `dots add <path> --module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add-setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots unlink [--dry|--dry-run]` — remove all dots-managed symlinks and prune empty parent dirs, clear `state.toml`.
+- `dots unlink [--dry|--dry-run] [--copy]` — remove all dots-managed symlinks and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead (configs keep working without any tool, e.g. before switching tools).
 
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
@@ -72,6 +72,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V15: Only `dots init` evaluates `when`. Every other command uses `config.toml` profiles verbatim; unknown profile → error listing available profiles; missing config → error pointing to `dots init`.
 - V16: Setup script protocol: `check` passes → skip (`ok`); else `apply`; with `check`, `check` must pass after `apply` (`applied`) or the script is `failed`; no `apply` → `failed`. Scripts run after all packages, in profile order. `--dry` executes nothing (not even `check`).
 - V17: `installs = false` → `init` and `sync --install` skip packages + setup scripts; explicit `dots install` still runs, with a notice.
+- V18: `dots unlink --copy` replaces every owned link atomically (temp copy in target dir + `rename`) with the repo file's bytes and mode; repo files untouched; dangling owned links are removed; foreign entries untouched (V6).
 
 ## §T
 | id | status | task | cites |
@@ -93,6 +94,8 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T15 | x | Update unit + integration tests for v2 (V14–V17 named tests) | V1–V17 |
 | T16 | x | Container e2e: Debian + Arch (`tests/container/`), real installs incl. mise + setup scripts | V10, V16 |
 | T17 | . | Migrate `~/.files` to v2 (`dots.toml`, `setup/*.sh`), remove stow scripts, read-only verification first | V1, V6 |
+| T18 | x | `dots unlink --copy` (materialize links as regular files) | I.cli, V1, V6, V18 |
+| T19 | . | `~/.files` (stow world, branch `main`): `scripts/unstow.sh [--dry] [--copy]`, tool-agnostic (any link into the repo) | V6, V18 |
 
 ## §B
 | id | date | cause | fix |

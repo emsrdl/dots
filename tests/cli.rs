@@ -623,6 +623,47 @@ fn v11_add_refusals_and_happy_path() {
     assert!(out.contains("already present"), "{out}");
 }
 
+// ------------------------------------------------------------------ V18
+
+#[test]
+fn v18_unlink_copy_materializes_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::standard();
+    put(&e.repo.join("base/.config/app/conf"), "c");
+    put(&e.repo.join("base/.bin/tool"), "#!/bin/sh");
+    fs::set_permissions(
+        e.repo.join("base/.bin/tool"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    symlink("/etc/hosts", e.home.join(".foreign")).unwrap();
+    e.ok(&["link"]);
+    let repo_before = snapshot(&e.repo);
+
+    let before = snapshot(&e.root);
+    let out = e.ok(&["unlink", "--copy", "--dry"]);
+    assert!(out.contains("would replace 2"), "{out}");
+    assert_eq!(snapshot(&e.root), before);
+
+    e.ok(&["unlink", "--copy"]);
+    let conf = e.home.join(".config/app/conf");
+    assert!(!is_link(&conf) && fs::read_to_string(&conf).unwrap() == "c");
+    let tool = fs::metadata(e.home.join(".bin/tool")).unwrap();
+    assert!(tool.is_file() && tool.permissions().mode() & 0o777 == 0o755);
+    assert!(is_link(&e.home.join(".foreign")));
+    assert_eq!(snapshot(&e.repo), repo_before);
+    let st = fs::read_to_string(e.home.join(".local/state/dots/state.toml")).unwrap();
+    assert!(!st.contains("conf"), "{st}");
+
+    // switching back is seamless: identical copies heal into links again
+    let out = e.ok(&["link"]);
+    assert!(
+        out.contains("heal 2") && out.contains("conflicts 0"),
+        "{out}"
+    );
+    assert!(is_link(&conf));
+}
+
 // ------------------------------------------------------------------ init + sync
 
 #[test]

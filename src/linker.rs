@@ -534,8 +534,9 @@ impl<'a> Linker<'a> {
     // ------------------------------------------------------------ unlink
 
     /// Remove every owned link (tracked, or — with empty state — any repo file's
-    /// link), prune empty parents, clear state. Never touches foreign entries (V6).
-    pub fn unlink_all(&self, dry: bool, out: &mut dyn Write) -> Result<usize> {
+    /// link), prune empty parents, clear state. With `copy`, each link becomes a
+    /// regular copy of its repo file instead (V18). Never touches foreign entries (V6).
+    pub fn unlink_all(&self, dry: bool, copy: bool, out: &mut dyn Write) -> Result<usize> {
         let mut state = State::load(self.home)?;
         let mut cands = state.managed_links.clone();
         if cands.is_empty() {
@@ -552,16 +553,26 @@ impl<'a> Linker<'a> {
                 continue;
             }
             n += 1;
+            let src = util::resolve_link(&target).filter(|s| s.is_file());
+            let label = match (copy, &src) {
+                (true, Some(_)) => util::yellow("= copy  "),
+                _ => util::red("- unlink"),
+            };
+            writeln!(out, "  {label} {}", tilde(rel))?;
             if dry {
-                writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
                 continue;
             }
-            fs::remove_file(&target).with_context(|| format!("removing {}", target.display()))?;
-            if let Some(p) = target.parent() {
-                prune(p, self.home);
+            match (copy, src) {
+                (true, Some(src)) => copy_atomic(&src, &target)?,
+                _ => {
+                    fs::remove_file(&target)
+                        .with_context(|| format!("removing {}", target.display()))?;
+                    if let Some(p) = target.parent() {
+                        prune(p, self.home);
+                    }
+                }
             }
             state.managed_links.remove(rel);
-            writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
         }
         if !dry {
             state.managed_links.clear();
@@ -742,6 +753,23 @@ fn symlink_atomic(src: &Path, target: &Path) -> Result<()> {
         return Err(e).with_context(|| format!("replacing {}", target.display()));
     }
     Ok(())
+}
+
+/// Replace `target` with a regular copy of `src` (bytes + mode) via temp file + `rename`.
+fn copy_atomic(src: &Path, target: &Path) -> Result<()> {
+    let dir = target
+        .parent()
+        .with_context(|| format!("{} has no parent", target.display()))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let res = fs::copy(src, &tmp)
+        .map(|_| ())
+        .and_then(|_| fs::rename(&tmp, target));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res.with_context(|| format!("copying {} -> {}", src.display(), target.display()))
 }
 
 /// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
@@ -1175,7 +1203,7 @@ mod tests {
         let active = t.active(&m, &["full"]);
         let l = Linker::new(&t.home, &t.repo, &m, &active);
         let mut out = Vec::new();
-        assert_eq!(l.unlink_all(false, &mut out).unwrap(), 1);
+        assert_eq!(l.unlink_all(false, false, &mut out).unwrap(), 1);
         assert!(!t.home.join(".ok").exists());
         assert!(t.home.join(".foreign").is_symlink());
         assert!(t.home.join(".plain").is_file());
