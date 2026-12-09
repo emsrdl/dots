@@ -170,12 +170,11 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 tests/container/run.sh            # real installs on Debian and Arch (needs Docker)
 ```
 
-Work happens on branches and reaches `main` through pull requests (CI must pass). To release:
+Releases are automatic ([release-please](https://github.com/googleapis/release-please)):
 
-1. In a pull request, bump `version` in `Cargo.toml` ([semver](https://semver.org): fix → patch, feature → minor, breaking → major) and merge it.
-2. Tag `main`: `git tag v0.2.0 && git push origin v0.2.0`.
-
-The tag builds binaries for all platforms, publishes a GitHub release with generated notes, and updates the Homebrew formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap). A tag that doesn't match `Cargo.toml` fails before anything is published.
+1. Work on a branch; open a pull request whose title follows [Conventional Commits](https://www.conventionalcommits.org): `fix: …` (patch), `feat: …` (minor), `feat!: …` (breaking), or `docs:`/`chore:`/`test:`/`ci:`/`refactor:` (no release). CI and the title check must pass; PRs are squash-merged, so the title becomes the commit.
+2. After the merge, the release bot keeps a release PR open with the next version in `Cargo.toml` and the new `CHANGELOG.md` entries.
+3. Merging the release PR tags `vX.Y.Z`, creates the GitHub release, attaches binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64), and updates the Homebrew formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
 
 ## License
 

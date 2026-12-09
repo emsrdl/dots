@@ -2,31 +2,36 @@ name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
 
 permissions:
   contents: write
+  pull-requests: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  version:
-    name: Tag matches Cargo.toml
+  release-please:
+    name: Release PR / tag
     runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - run: |
-          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [ "v${cargo_version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}" >&2
-            exit 1
-          fi
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          # Optional PAT so CI also runs on the release PR; falls back to the workflow token.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
 
   build:
     name: Build (${{ matrix.target }})
-    needs: version
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -40,8 +45,12 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ needs.release-please.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -49,7 +58,7 @@ jobs:
       - run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Package
         run: |
-          name="dots-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="dots-${TAG}-${{ matrix.target }}"
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/dots" LICENSE README.md "dist/${name}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
@@ -59,8 +68,8 @@ jobs:
           path: dist/*.tar.gz
 
   publish:
-    name: GitHub release
-    needs: build
+    name: Attach binaries
+    needs: [release-please, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -68,33 +77,37 @@ jobs:
           path: dist
           pattern: dist-*
           merge-multiple: true
-      - name: Create release
+      - name: Upload to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
         run: |
           cd dist
           sha256sum dots-*.tar.gz > SHA256SUMS
-          gh release create "${GITHUB_REF_NAME}" dots-*.tar.gz SHA256SUMS \
-            --repo "${GITHUB_REPOSITORY}" --title "${GITHUB_REF_NAME}" --generate-notes
+          gh release upload "${TAG}" dots-*.tar.gz SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber
 
   homebrew:
     name: Update Homebrew tap
-    needs: publish
+    needs: [release-please, publish]
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.release-please.outputs.tag }}
+      VERSION: ${{ needs.release-please.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/checkout@v5
         with:
           repository: emsrdl/homebrew-tap
           ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
           path: tap
       - name: Write formula
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --pattern SHA256SUMS
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" --pattern SHA256SUMS
           mkdir -p tap/Formula
-          .github/scripts/formula.sh "${GITHUB_REF_NAME#v}" SHA256SUMS "${GITHUB_REPOSITORY}" > tap/Formula/dots.rb
+          .github/scripts/formula.sh "${VERSION}" SHA256SUMS "${GITHUB_REPOSITORY}" > tap/Formula/dots.rb
           ruby -c tap/Formula/dots.rb
       - name: Push
         working-directory: tap
@@ -102,5 +115,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Formula/dots.rb
-          git commit -m "dots ${GITHUB_REF_NAME#v}"
+          git commit -m "dots ${VERSION}"
           git push

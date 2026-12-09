@@ -14,8 +14,8 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Daily `dots` never installs. Installs run on `dots init` and `dots install`.
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
-- Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`), both from a `vX.Y.Z` tag equal to `Cargo.toml`.
-- Workflow: branches + pull requests into `main` (CI required); semver.
+- Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
+- Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release.
 - Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
 
 ## §I
@@ -112,9 +112,9 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T26 | x | Remove `DOTS.md` (docs live in the dots README) | I.cli |
 | T27 | x | One job per file: `main.rs` CLI + dispatch, `commands.rs` command logic, `config.rs` machine config, `state.rs` link state + backups, `util::write_atomic`, `Git::mv`, setup template beside the setup protocol in `install.rs` | V12 |
 | T28 | x | Warn about setup scripts without a module/install of that name | I.setup |
-| T29 | x | Release pipeline: tag/version check, 4 targets, GitHub release, Homebrew formula pushed to `emsrdl/homebrew-tap` (`.github/scripts/formula.sh`, rendered in CI) | I.cli |
-| T30 | . | Repo settings (owner): `TAP_DEPLOY_KEY` secret + write deploy key on the tap; `protect-main` requires PR + `Check (ubuntu-latest)` / `Check (macos-latest)` | — |
-| T31 | . | First release `v0.1.0` | — |
+| T29 | x | Release pipeline: release-please (Conventional Commits → release PR → tag + GitHub release), 4 targets attached, Homebrew formula pushed to `emsrdl/homebrew-tap` (`.github/scripts/formula.sh`, rendered in CI), PR title check | I.cli |
+| T30 | . | Repo settings (owner): `TAP_DEPLOY_KEY` secret + write deploy key on the tap; Actions may create PRs; squash commit title = PR title; `protect-main` requires PR + `Check (ubuntu-latest)`, `Check (macos-latest)`, `Conventional PR title`; optional `RELEASE_PLEASE_TOKEN` | — |
+| T31 | . | First release `v0.1.0` (merge the first release PR) | — |
 
 ## §B
 | id | date | cause | fix |
