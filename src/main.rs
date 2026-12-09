@@ -67,6 +67,8 @@ enum Cmd {
         /// Accept suggestions without asking
         #[arg(short = 'y', long)]
         yes: bool,
+        #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
+        on_conflict: ConflictArg,
     },
     /// Show the machine config (`dots config edit` opens it in $EDITOR)
     Config {
@@ -398,6 +400,7 @@ fn cmd_init(
     flag_profiles: &[String],
     no_install: bool,
     yes: bool,
+    on_conflict: OnConflict,
 ) -> Result<()> {
     let home = util::home()?;
     let cfg_path = util::config_path(&home);
@@ -459,6 +462,12 @@ fn cmd_init(
             profiles = csv(&answer);
         }
     }
+    if profiles.is_empty() {
+        bail!(
+            "no profiles selected; pass --profile <name> (available: {})",
+            m.profile_names()
+        );
+    }
     let sel = m.select(&profiles)?;
     let installs = if no_install {
         false
@@ -484,7 +493,15 @@ fn cmd_init(
     println!("wrote {}", cfg_path.display());
 
     heading("link");
-    app.link(&m, &sel, LinkOpts::default())?;
+    app.link(
+        &m,
+        &sel,
+        LinkOpts {
+            dry: false,
+            on_conflict,
+        },
+    )
+    .context("linking failed; the machine config is written, finish with `dots link` then `dots install`")?;
     if installs {
         heading("install");
         app.install(&m, &sel, false)?;
@@ -595,7 +612,15 @@ fn run() -> Result<()> {
             profiles,
             no_install,
             yes,
-        }) => cmd_init(dir, url.as_deref(), &profiles, no_install, yes),
+            on_conflict,
+        }) => cmd_init(
+            dir,
+            url.as_deref(),
+            &profiles,
+            no_install,
+            yes,
+            on_conflict.into(),
+        ),
         Some(Cmd::Config { action }) => cmd_config(action),
         None => cmd_sync(&App::load(dir)?, &cli.sync),
         Some(Cmd::Sync(a)) => cmd_sync(&App::load(dir)?, &a),

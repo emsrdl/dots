@@ -740,6 +740,50 @@ fn init_infers_manifest_for_existing_dir() {
     assert!(e.config_path().exists());
 }
 
+#[test]
+fn init_conflict_hint_is_actionable() {
+    let e = Env::new();
+    put(&e.repo.join("dots.toml"), SCRIPTED);
+    put(&e.repo.join("base/.gitconfig"), "repo\n");
+    put(&e.home.join(".gitconfig"), "from gh auth login\n");
+    let out = e.fail(&["init", "--no-install"]);
+    assert!(
+        out.contains("no profiles selected") && out.contains("available: full"),
+        "{out}"
+    );
+    assert!(!e.config_path().exists());
+    let out = e.fail(&["init", "--no-install", "--profile", "full"]);
+    assert!(
+        out.contains("--on-conflict") && out.contains("dots link"),
+        "{out}"
+    );
+    assert!(e.config_path().exists());
+
+    let e = Env::new();
+    put(&e.repo.join("dots.toml"), SCRIPTED);
+    put(&e.repo.join("base/.gitconfig"), "repo\n");
+    put(&e.home.join(".gitconfig"), "from gh auth login\n");
+    e.ok(&[
+        "init",
+        "--no-install",
+        "--profile",
+        "full",
+        "--on-conflict",
+        "restore",
+    ]);
+    assert!(is_link(&e.home.join(".gitconfig")));
+    let b = fs::read_dir(e.home.join(".local/state/dots/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::read_to_string(b.join(".gitconfig")).unwrap(),
+        "from gh auth login\n"
+    );
+}
+
 // ------------------------------------------------------------------ I.cli
 
 #[test]

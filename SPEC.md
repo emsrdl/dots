@@ -43,12 +43,12 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots link [--dry|--dry-run] [--on-conflict prompt|abort|adopt|restore]` — reconcile symlinks only (no git).
 - `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
 - `dots status` — read-only overview: config path, repo, OS, profiles, installs flag, active modules/installs, setup scripts, link plan summary, git status.
-- `dots init [url] [--profile <p>]... [--no-install] [-y|--yes]`:
+- `dots init [url] [--profile <p>]... [--no-install] [-y|--yes] [--on-conflict prompt|abort|adopt|restore]`:
   1. Machine config already exists → error (edit it instead).
   2. `url` → clone into repo dir (absent or empty).
   3. Repo dir absent → greenfield: `git init -b main`, `base/`, `dots.toml`, `README.md`.
   4. Repo dir without `dots.toml` → write inferred `dots.toml` (one profile per top-level dir) and stop for review.
-  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY, ask installs (unless `--no-install`), write config, link, install if `installs`.
+  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY, empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
 - `dots config` — print config path, content, available profiles. `dots config edit` — open in `$VISUAL`/`$EDITOR`/`vi`, then validate.
 - `dots add <path> --module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add-setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
@@ -103,3 +103,4 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | B1 | 2026-12-09 | `git status` during `--dry`/`status` rewrote racily-clean `.git/index` (timing-dependent) → V1 broken | V13 |
 | B2 | 2026-12-09 | clap `args_conflicts_with_subcommands` also rejected global `--dir` before a subcommand (`dots --dir X status`) → I.cli broken | I.cli (test `global_dir_flag_works_with_subcommands`) |
 | B3 | 2026-12-09 | V14 rejected a manifest whose module folder was missing; git drops empty dirs, so a fresh clone of a valid repo failed `dots init` | V14 (missing module folder → warning; test `sync_pushes_and_second_machine_clones`, `v14_invalid_manifest_is_rejected_before_any_action`) |
+| B4 | 2026-12-09 | fresh machine already had `~/.gitconfig` (e.g. from `gh auth login`); non-TTY `dots init` aborted with a hint to pass `--on-conflict`, which `init` did not accept | I.cli (`init --on-conflict`; test `init_conflict_hint_is_actionable`) |
