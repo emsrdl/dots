@@ -1,0 +1,26 @@
+[package]
+name = "dots"
+version = "0.1.0"
+edition = "2024"
+description = "Fast, transparent dotfiles manager with OS/profile rules, atomic-write conflict healing, and 1-command git sync"
+license = "MIT"
+repository = "https://github.com/emsrdl/dots"
+homepage = "https://github.com/emsrdl/dots"
+keywords = ["dotfiles", "cli", "symlink", "stow", "config"]
+categories = ["command-line-utilities", "filesystem"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+similar = "2"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

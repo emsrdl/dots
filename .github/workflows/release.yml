@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package tarball
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          archive="dots-${tag}-${{ matrix.target }}.tar.gz"
+          stage="dist/dots-${tag}-${{ matrix.target }}"
+          mkdir -p "$stage"
+          cp "target/${{ matrix.target }}/release/dots" "$stage/"
+          cp LICENSE README.md "$stage/"
+          tar -C dist -czf "dist/${archive}" "dots-${tag}-${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Generate checksums and Homebrew formula
+        shell: bash
+        run: |
+          cd dist
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          sha256sum dots-*.tar.gz > SHA256SUMS
+
+          mac_sha="$(awk '/aarch64-apple-darwin/ {print $1}' SHA256SUMS)"
+          linux_x64_sha="$(awk '/x86_64-unknown-linux-gnu/ {print $1}' SHA256SUMS)"
+          linux_arm_sha="$(awk '/aarch64-unknown-linux-gnu/ {print $1}' SHA256SUMS)"
+
+          cat <<EOF | sed 's/^          //' > dots.rb
+          class Dots < Formula
+            desc "Fast, transparent dotfiles CLI with OS/profile rules and atomic-write conflict healing"
+            homepage "https://github.com/${GITHUB_REPOSITORY}"
+            version "${version}"
+            license "MIT"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/dots-${tag}-aarch64-apple-darwin.tar.gz"
+                sha256 "${mac_sha}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/dots-${tag}-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${linux_arm_sha}"
+              else
+                url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/dots-${tag}-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${linux_x64_sha}"
+              end
+            end
+
+            def install
+              bin.install "dots"
+            end
+
+            test do
+              assert_match "dots", shell_output("#{bin}/dots --version")
+            end
+          end
+          EOF
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/SHA256SUMS dist/dots.rb \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
