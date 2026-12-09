@@ -15,7 +15,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
 - Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64 as static musl binaries) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
-- Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release.
+- Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release; the maintainer merges the release PR to ship.
 - Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
 
 ## §I
@@ -117,6 +117,8 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T31 | . | First release `v0.1.0` (merge the first release PR) | — |
 | T32 | x | Workflow hardening: actions pinned to commit SHAs, least-privilege `permissions` per job, no persisted checkout credentials where unneeded, build provenance attestations, Dependabot (actions + cargo, grouped, conventional prefixes) | — |
 | T33 | x | `add config` keeps machine-local overrides (`local.*`, `*.local`) out of the repo | I.cli, V11 |
+| T34 | x | Release PR auto-merges (squash) when checks pass; requires repo setting *Allow auto-merge*; repo variable `RELEASE_AUTO_MERGE=false` switches to manual | — |
+| T35 | x | Revert T34: release PRs are merged by hand (overview, batching, fewer moving parts) | — |
 
 ## §B
 | id | date | cause | fix |
@@ -125,3 +127,4 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | B2 | 2026-12-09 | clap `args_conflicts_with_subcommands` also rejected global `--dir` before a subcommand (`dots --dir X status`) → I.cli broken | I.cli (test `global_dir_flag_works_with_subcommands`) |
 | B3 | 2026-12-09 | V14 rejected a manifest whose module folder was missing; git drops empty dirs, so a fresh clone of a valid repo failed `dots init` | V14 (missing module folder → warning; test `sync_pushes_and_second_machine_clones`, `v14_invalid_manifest_is_rejected_before_any_action`) |
 | B4 | 2026-12-09 | fresh machine already had `~/.gitconfig` (e.g. from `gh auth login`); non-TTY `dots init` aborted with a hint to pass `--on-conflict`, which `init` did not accept | I.cli (`init --on-conflict`; test `init_conflict_hint_is_actionable`) |
+| B5 | 2026-12-09 | release workflow read the release PR number from release-please's `pr` output, which is empty when the PR is only updated → `fromJSON('')` failed the job | T34 (find the PR by its `autorelease: pending` label) |
