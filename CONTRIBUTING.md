@@ -21,7 +21,7 @@ dots reads `$HOME` from the environment, so `HOME=$(mktemp -d) cargo run -- init
 Releases are automatic ([release-please](https://github.com/googleapis/release-please)):
 
 1. After a `feat:` or `fix:` merge, the release bot opens (or updates) a release PR with the next version in `Cargo.toml` and new `CHANGELOG.md` entries. It collects everything until you merge it; never edit either by hand.
-2. Merging the release PR creates a draft GitHub release; `.github/workflows/release.yml` builds macOS (arm64, x86_64) and static Linux (x86_64, arm64) binaries, attests their provenance, attaches them with `SHA256SUMS` to the draft, publishes it (which creates the tag `vX.Y.Z`; releases are immutable once published), and updates the formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
+2. Merging the release PR creates a draft GitHub release and its tag `vX.Y.Z`; `.github/workflows/release.yml` builds macOS (arm64, x86_64) and static Linux (x86_64, arm64) binaries, attests their provenance, attaches them with `SHA256SUMS` to the draft, then publishes it (releases are immutable once published), and updates the formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
 
 Repository secrets for the release workflow:
 
