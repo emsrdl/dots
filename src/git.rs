@@ -62,6 +62,8 @@ impl Git {
     fn cmd(&self) -> Command {
         let mut c = Command::new("git");
         c.arg("-C").arg(&self.dir);
+        // Read-only commands (status) must never refresh/rewrite .git/index (V1).
+        c.env("GIT_OPTIONAL_LOCKS", "0");
         c
     }
 

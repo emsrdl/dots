@@ -56,6 +56,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V10: `dots install` deduplicates packages preserving module order, skips unavailable package managers cleanly, pipes `brew` + `cask` to `brew bundle --file=-`, and runs `run` hooks with `cwd = <repo>`.
 - V11: `dots add` refuses paths outside `$HOME`, already-managed links, external symlinks, existing repo collisions, and non-interactive suspicious files without `--force`.
 - V12: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` exit 0.
+- V13: Read-only paths (`dots status`, every `--dry`) leave `<repo>/.git` byte-identical; ∀ `git` invocation from `src/git.rs` ! env `GIT_OPTIONAL_LOCKS=0` (⊥ index refresh writes).
 
 ## §T
 | id | status | task | cites |
@@ -67,9 +68,10 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T5 | x | Implement `src/install.rs` (Brewfile stdin pipe, `pacman`, `apt`, `run` hooks, `--dry` plan) | I.manifest, I.cli, V1, V10, V12 |
 | T6 | x | Implement `src/git.rs` (system `git` wrapper: clone, init, pull `--autostash`, status, add/commit, ahead count, diffstat summary, push, no-remote handling) | I.cli, V1, V12 |
 | T7 | x | Wire `src/main.rs` (`clap` CLI for default sync, `sync`, `link`, `install`, `status`, `init`, `config`, `add`, `unlink`) | I.cli, V1, V12 |
-| T8 | . | Add unit & integration test suite (`tests/` with `tempfile` isolated `HOME`) covering V1–V11 | V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12 |
+| T8 | x | Add unit & integration test suite (`tests/` with `tempfile` isolated `HOME`) covering V1–V11 | V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12 |
 | T9 | . | Read-only smoke test against real `~/.files` (`dots --dir ~/.files status`, `dots --dir ~/.files link --dry`) | V1, V6, V8 |
 
 ## §B
 | id | date | cause | fix |
 | --- | --- | --- | --- |
+| B1 | 2026-12-09 | `git status` during `--dry`/`status` rewrote racily-clean `.git/index` (timing-dependent) → V1 broken | V13 |
