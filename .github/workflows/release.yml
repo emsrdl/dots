@@ -38,12 +38,19 @@ jobs:
           manifest-file: .release-please-manifest.json
       # Ship without a manual step: the release PR merges itself once its checks pass.
       # Set the repository variable RELEASE_AUTO_MERGE=false to merge release PRs by hand.
+      # The action's `pr` output is empty when it only updates an existing PR, so find
+      # the release PR by the label release-please keeps on it.
       - name: Auto-merge the release PR
-        if: steps.rp.outputs.prs_created == 'true' && vars.RELEASE_AUTO_MERGE != 'false'
+        if: vars.RELEASE_AUTO_MERGE != 'false'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          PR: ${{ fromJSON(steps.rp.outputs.pr).number }}
-        run: gh pr merge "$PR" --auto --squash --repo "$GITHUB_REPOSITORY"
+        run: |
+          pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --label "autorelease: pending" --json number --jq '.[0].number // empty')"
+          if [ -n "$pr" ]; then
+            gh pr merge "$pr" --auto --squash --repo "$GITHUB_REPOSITORY"
+          else
+            echo "no open release PR"
+          fi
 
   build:
     name: Build (${{ matrix.target }})
