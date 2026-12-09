@@ -195,11 +195,6 @@ pub fn canonicalize_parent(p: &Path) -> PathBuf {
     }
 }
 
-/// Is `p` equal to or below `root`? Both sides are lossily canonicalized.
-pub fn is_within(p: &Path, root: &Path) -> bool {
-    canonicalize_lossy(p).starts_with(canonicalize_lossy(root))
-}
-
 // ---------------------------------------------------------------- UTC time
 
 /// (year, month, day, hour, minute, second) in UTC for a Unix timestamp.
@@ -340,7 +335,7 @@ mod tests {
         let link = root.join("home/.config/x");
         std::os::unix::fs::symlink("../../repo/mod/x", &link).unwrap();
         assert_eq!(resolve_link(&link), Some(root.join("repo/mod/x")));
-        assert!(is_within(&resolve_link(&link).unwrap(), &root.join("repo")));
+        assert!(resolve_link(&link).unwrap().starts_with(root.join("repo")));
         assert_eq!(resolve_link(&root.join("home")), None);
     }
 

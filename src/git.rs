@@ -149,10 +149,6 @@ impl Git {
         self.read(&["status", "--short"])
     }
 
-    pub fn is_dirty(&self) -> Result<bool> {
-        Ok(!self.status_short()?.trim().is_empty())
-    }
-
     /// `git add -A && git commit -m <msg>`; false if there was nothing to commit.
     pub fn commit_all(&self, msg: &str) -> Result<bool> {
         self.read(&["add", "-A"])?;
@@ -227,9 +223,9 @@ mod tests {
         assert!(!g.has_remote());
         assert!(!g.pull().unwrap(), "pull skipped without upstream");
         std::fs::write(tmp.path().join("f"), "1").unwrap();
-        assert!(g.is_dirty().unwrap());
+        assert!(!g.status_short().unwrap().is_empty());
         assert!(g.commit_all("first").unwrap());
-        assert!(!g.is_dirty().unwrap());
+        assert!(g.status_short().unwrap().is_empty());
         assert!(!g.commit_all("noop").unwrap());
         assert!(!g.push().unwrap(), "push skipped without remote");
     }

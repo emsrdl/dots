@@ -1,7 +1,7 @@
 //! `dots.toml` schema (I.manifest), `when` matching, ignore globs (V8), init templates.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
@@ -184,7 +184,7 @@ impl Ignore {
 
 // ---------------------------------------------------------------- templates
 
-pub const DEFAULT_IGNORE: &[&str] = &[".git", ".DS_Store", "*.swp", "__pycache__"];
+pub const DEFAULT_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store", "*.swp", "__pycache__"];
 
 fn ignore_line() -> String {
     let items: Vec<String> = DEFAULT_IGNORE.iter().map(|s| format!("{s:?}")).collect();
@@ -270,10 +270,6 @@ pub fn starter_readme() -> String {
      dots add ~/.gitconfig -m base\n\
      ```\n"
         .to_string()
-}
-
-pub fn module_root(repo: &Path, name: &str, m: &Module) -> PathBuf {
-    repo.join(m.dir(name))
 }
 
 // ---------------------------------------------------------------- tests
