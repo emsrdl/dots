@@ -28,7 +28,7 @@ cargo install --git https://github.com/emsrdl/dots
 | Machine config | `~/.config/dots/config.toml` | Which profiles this machine uses and whether it installs; not in the repo |
 | State | `~/.local/state/dots/` | Links dots created, backups; managed by dots |
 
-`dots init` writes a `DOTS.md` usage guide into your repo, so the repo explains itself.
+dots keeps a `DOTS.md` usage guide in your repo matching the installed dots version, so the repo explains itself. It is marked as generated on its first line; delete that line to make the file your own and dots will leave it alone.
 
 ## Getting started
 

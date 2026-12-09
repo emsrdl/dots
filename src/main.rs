@@ -222,6 +222,23 @@ impl App {
     }
 }
 
+/// Keep `DOTS.md` matching this dots version (V19).
+fn refresh_guide(repo: &Path, dry: bool) -> Result<()> {
+    use manifest::GuideState::*;
+    let (verb, done) = match manifest::guide_state(repo) {
+        Current | UserOwned => return Ok(()),
+        Missing => ("add", "added"),
+        Outdated => ("update", "updated"),
+    };
+    if dry {
+        println!("  would {verb} {}", manifest::GUIDE);
+        return Ok(());
+    }
+    state::write_atomic(&repo.join(manifest::GUIDE), manifest::guide().as_bytes())?;
+    println!("  {done} {} (how to use dots)", manifest::GUIDE);
+    Ok(())
+}
+
 fn heading(s: &str) {
     println!("{}", util::bold(&util::cyan(&format!("==> {s}"))));
 }
@@ -274,6 +291,7 @@ fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
     // Load after pull: the manifest may have changed upstream.
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
+    refresh_guide(&app.repo, dry)?;
     heading("link");
     app.link(
         &m,
@@ -372,6 +390,14 @@ fn cmd_status(app: &App, verbose: bool) -> Result<()> {
         .map(|p| p.strip_prefix(&app.repo).unwrap_or(p).display().to_string())
         .collect();
     row("setup:", &list(&scripts));
+    row(
+        "guide:",
+        match manifest::guide_state(&app.repo) {
+            manifest::GuideState::Current => "DOTS.md up to date",
+            manifest::GuideState::UserOwned => "DOTS.md is your own (not managed)",
+            _ => "DOTS.md will be updated by `dots`",
+        },
+    );
 
     let st = state::State::load(&app.home)?;
     let l = Linker::new(&app.home, &app.repo, &m, &sel.modules);
@@ -444,11 +470,7 @@ fn cmd_init(
         bail!("{} exists and is not a directory", repo.display());
     }
 
-    let guide = repo.join(manifest::GUIDE);
-    if !guide.exists() {
-        fs::write(&guide, manifest::GUIDE_TEXT)?;
-        println!("added {} (how to use dots)", guide.display());
-    }
+    refresh_guide(&repo, false)?;
 
     if !repo.join(MANIFEST).exists() {
         let (names, under_modules) = manifest::find_modules(&repo);
