@@ -117,7 +117,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T31 | . | First release `v0.1.0` (merge the first release PR) | — |
 | T32 | x | Workflow hardening: actions pinned to commit SHAs, least-privilege `permissions` per job, no persisted checkout credentials where unneeded, build provenance attestations, Dependabot (actions + cargo, grouped, conventional prefixes) | — |
 | T33 | x | `add config` keeps machine-local overrides (`local.*`, `*.local`) out of the repo | I.cli, V11 |
-| T34 | x | Release PR auto-merges (squash) when checks pass; requires repo setting *Allow auto-merge* | — |
+| T34 | x | Release PR auto-merges (squash) when checks pass; requires repo setting *Allow auto-merge*; repo variable `RELEASE_AUTO_MERGE=false` switches to manual | — |
 
 ## §B
 | id | date | cause | fix |

@@ -37,8 +37,9 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
       # Ship without a manual step: the release PR merges itself once its checks pass.
+      # Set the repository variable RELEASE_AUTO_MERGE=false to merge release PRs by hand.
       - name: Auto-merge the release PR
-        if: steps.rp.outputs.prs_created == 'true'
+        if: steps.rp.outputs.prs_created == 'true' && vars.RELEASE_AUTO_MERGE != 'false'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           PR: ${{ fromJSON(steps.rp.outputs.pr).number }}
