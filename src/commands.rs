@@ -86,6 +86,13 @@ fn heading(s: &str) {
     println!("{}", util::bold(&util::cyan(&format!("==> {s}"))));
 }
 
+fn warn_orphan(script: &str) {
+    println!(
+        "{} {script} never runs: no module or install has that name",
+        util::yellow("warning:")
+    );
+}
+
 fn note(s: &str) {
     println!("{} {s}", util::yellow("note:"));
 }
@@ -201,6 +208,9 @@ pub fn cmd_install(app: &App, dry: bool) -> Result<()> {
     }
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
+    for o in install::orphan_scripts(&m, &app.repo) {
+        warn_orphan(&o);
+    }
     app.install(&m, &sel, dry)
 }
 
@@ -239,6 +249,9 @@ pub fn cmd_status(app: &App, verbose: bool) -> Result<()> {
         .map(|p| p.strip_prefix(&app.repo).unwrap_or(p).display().to_string())
         .collect();
     row("setup:", &list(&scripts));
+    for o in install::orphan_scripts(&m, &app.repo) {
+        warn_orphan(&o);
+    }
 
     let st = state::State::load(&app.home)?;
     let l = Linker::new(&app.home, &app.repo, &m, &sel.modules);

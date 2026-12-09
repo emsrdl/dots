@@ -2,7 +2,7 @@
 name = "dots"
 version = "0.1.0"
 edition = "2024"
-description = "Fast, transparent dotfiles manager with OS/profile rules, atomic-write conflict healing, and 1-command git sync"
+description = "Dotfiles as plain folders: file-level symlinks, per-machine profiles, packages and setup scripts, one-command git sync"
 license = "MIT"
 repository = "https://github.com/emsrdl/dots"
 keywords = ["dotfiles", "cli", "symlink", "stow", "config"]
