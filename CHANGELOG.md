@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/emsrdl/dots/compare/v0.1.1...v0.1.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* bump the crates group across 1 directory with 3 updates ([#3](https://github.com/emsrdl/dots/issues/3)) ([dfe9c57](https://github.com/emsrdl/dots/commit/dfe9c573848efee0c5f9bb783b616fa5f2bb20b2))
+
 ## [0.1.1](https://github.com/emsrdl/dots/compare/v0.1.0...v0.1.1) (2026-12-09)
 
 
