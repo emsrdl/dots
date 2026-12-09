@@ -120,6 +120,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T34 | x | Release PR auto-merges (squash) when checks pass; requires repo setting *Allow auto-merge*; repo variable `RELEASE_AUTO_MERGE=false` switches to manual | — |
 | T35 | x | Revert T34: release PRs are merged by hand (overview, batching, fewer moving parts) | — |
 | T36 | x | Immutable-release-safe pipeline: release-please creates a draft; builds use the release `sha`; binaries + `SHA256SUMS` attached before publishing | — |
+| T37 | x | Release job: release-please creates the release only (`skip-github-pull-request`), the workflow tags the release commit, then release-please plans the next PR (`skip-github-release`); action v5 (Node 24) | — |
 
 ## §B
 | id | date | cause | fix |
@@ -130,3 +131,4 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | B4 | 2026-12-09 | fresh machine already had `~/.gitconfig` (e.g. from `gh auth login`); non-TTY `dots init` aborted with a hint to pass `--on-conflict`, which `init` did not accept | I.cli (`init --on-conflict`; test `init_conflict_hint_is_actionable`) |
 | B5 | 2026-12-09 | release workflow read the release PR number from release-please's `pr` output, which is empty when the PR is only updated → `fromJSON('')` failed the job | T34 (find the PR by its `autorelease: pending` label) |
 | B6 | 2026-12-10 | release-please published v0.1.0 before binaries were attached; with immutable releases the upload was rejected (HTTP 422), leaving v0.1.0 without assets | T36 (draft release, build from `sha`, attach, then publish) |
+| B7 | 2026-12-10 | with draft releases, release-please planned the next release PR in the same run as the untagged 0.1.1 draft, fell back to `bootstrap-sha` and opened a spurious 0.2.0 PR re-listing released commits (flagged by Copilot on #7, missed before merge) | T37 (release, tag, then plan the PR in a separate step) |
