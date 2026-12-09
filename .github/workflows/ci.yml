@@ -25,3 +25,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Homebrew formula renders
+        if: runner.os == 'Linux'
+        run: |
+          v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          for t in aarch64-apple-darwin x86_64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+            echo "$(printf '%064d' 0)  dots-v${v}-${t}.tar.gz"
+          done > /tmp/sums
+          .github/scripts/formula.sh "$v" /tmp/sums > /tmp/dots.rb
+          ruby -c /tmp/dots.rb

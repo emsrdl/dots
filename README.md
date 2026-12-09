@@ -11,11 +11,11 @@ Architecture, invariants, and tasks: [SPEC.md](./SPEC.md).
 
 ## Install
 
-Prebuilt binaries for macOS (`aarch64`) and Linux (`x86_64`, `aarch64`) are on the [Releases](https://github.com/emsrdl/dots/releases) page. From source:
-
 ```bash
-cargo install --git https://github.com/emsrdl/dots
+brew install emsrdl/tap/dots        # macOS and Linux (Homebrew)
 ```
+
+Or download a binary for macOS (Apple silicon, Intel) or Linux (`x86_64`, `aarch64`) from [Releases](https://github.com/emsrdl/dots/releases), or build from source: `cargo install --git https://github.com/emsrdl/dots`.
 
 ## Concepts
 
@@ -170,7 +170,12 @@ cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 tests/container/run.sh            # real installs on Debian and Arch (needs Docker)
 ```
 
-Release: `git tag v0.1.0 && git push origin v0.1.0`.
+Work happens on branches and reaches `main` through pull requests (CI must pass). To release:
+
+1. In a pull request, bump `version` in `Cargo.toml` ([semver](https://semver.org): fix → patch, feature → minor, breaking → major) and merge it.
+2. Tag `main`: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The tag builds binaries for all platforms, publishes a GitHub release with generated notes, and updates the Homebrew formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap). A tag that doesn't match `Cargo.toml` fails before anything is published.
 
 ## License
 
