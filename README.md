@@ -1,89 +1,142 @@
 # dots
 
-A small, transparent dotfiles CLI in Rust. Plain folders in a git repo are symlinked into `$HOME` file by file; profiles decide what each machine gets; packages and setup scripts install the rest; one command keeps every machine in sync.
+**Your dotfiles as plain folders. One command to keep every machine in sync.**
 
-- **Plain files.** No templates, no renaming. A module folder mirrors `$HOME`.
-- **Safe.** Nothing changes until every conflict is decided; restores make a backup first; `--dry` never writes.
-- **One repo, many machines.** Profiles per machine (`base`, `mac`, `arch`, `full` …), stored outside the repo.
-- **Packages included.** `brew` (+ casks), `pacman`, `apt`, `mise`, plus your own setup scripts.
+dots links a git repo of ordinary config files into `$HOME`, one symlink per file. Each machine picks the profiles it needs (`mac`, `arch`, `work` …), dots installs their packages and runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
 
-Architecture, invariants, and tasks: [SPEC.md](./SPEC.md).
+```console
+$ dots
+==> pull
+==> link
+  + link ~/.config/atuin/config.toml
+  = heal ~/.config/zed/settings.json
+ok 57 · create 1 · normalize 0 · heal 1 · conflicts 0 · unlink 0 · hard errors 0
+==> commit
+  committed: update: 2026-12-09 21:40 UTC from macbook
+==> push (1 commit(s))
+ modules/base/.config/fish/config.fish | 2 ++
+Push? [y/N] y
+```
+
+## Why dots
+
+- **Edit in place.** Your configs are symlinks into the repo, so changing `~/.config/fish/config.fish` *is* changing the repo. No `apply`, no `re-add`, no source/target copies drifting apart.
+- **Plain files, no magic.** No templates, no `dot_` renaming, no generated files. A module is a folder that mirrors `$HOME`; you can read the repo on GitHub and know exactly what lands where.
+- **Safe by default.** dots plans everything first and changes nothing if anything is off. Differing files show a diff and wait for your decision; restoring keeps a backup; `--dry` never writes. When an app replaces a link with an identical copy (many do on save), dots quietly turns it back into a link.
+- **One repo, every machine.** Profiles decide which folders and packages a machine gets. A work laptop can take the same configs without installing anything.
+- **Packages and setup included.** `brew` (and casks), `pacman`, `apt`, and `mise` in one manifest, plus small `setup/<name>.sh` scripts with an `apply`/`check` contract for everything else: login shell, macOS defaults, installers.
+- **Easy to leave.** `dots unlink --copy` turns every link into a real file. Nothing about your setup is locked in.
+- **One static binary.** No Python, Ruby, or Node; macOS and Linux, Apple silicon and Intel.
+
+## How it looks
+
+```
+~/.files/
+├── dots.toml              profiles, packages
+├── modules/               everything in here is linked into $HOME
+│   ├── base/.config/fish/config.fish      → ~/.config/fish/config.fish
+│   ├── mac/.config/ghostty/config         → ~/.config/ghostty/config
+│   └── linux-arch/.config/hypr/…
+└── setup/
+    └── mac.sh             apply() / check() for things packages can't do
+```
+
+```toml
+# dots.toml
+[profiles.base]
+when = "always"
+modules = ["base"]
+
+[profiles.mac]
+when = { os = "macos" }
+modules = ["mac"]
+
+[modules.mac]
+brew = ["fish", "neovim", "cask:ghostty"]
+```
+
+A new Mac is then one command: `dots init git@github.com:you/dotfiles.git` clones the repo, suggests `base` and `mac`, links everything, and installs the packages.
 
 ## Install
 
 ```bash
-brew install emsrdl/tap/dots        # macOS and Linux (Homebrew)
+brew install emsrdl/tap/dots
 ```
 
-Or download a binary for macOS (Apple silicon, Intel) or Linux (`x86_64`, `aarch64`) from [Releases](https://github.com/emsrdl/dots/releases), or build from source: `cargo install --git https://github.com/emsrdl/dots`. Every release binary has a build provenance attestation: `gh attestation verify dots-*.tar.gz --repo emsrdl/dots`.
-
-## Concepts
-
-| Thing | Where | What it does |
-| --- | --- | --- |
-| Module | `<repo>/modules/<name>/` | A folder mirroring `$HOME`; every file in it is linked (`modules/base/.config/fish/config.fish` → `~/.config/fish/config.fish`). Nothing outside `modules/` is linked |
-| Install | `[installs.<name>]` in `dots.toml` | Packages without a folder (e.g. a desktop environment) |
-| Profile | `[profiles.<name>]` in `dots.toml` | A named set of modules and installs |
-| Setup script | `<repo>/setup/<name>.sh` | Anything packages can't do, for a module or install of the same name |
-| Machine config | `~/.config/dots/config.toml` | Which profiles this machine uses and whether it installs; not in the repo |
-| State | `~/.local/state/dots/` | Links dots created, backups; managed by dots |
+Or download a binary from [Releases](https://github.com/emsrdl/dots/releases) (macOS arm64/x86_64, Linux x86_64/arm64, static), or build it: `cargo install --git https://github.com/emsrdl/dots`. Release binaries carry a build provenance attestation: `gh attestation verify dots-*.tar.gz --repo emsrdl/dots`.
 
 ## Getting started
 
-### Existing dots repo, new machine
+**New machine, existing dots repo**
 
 ```bash
-dots init git@github.com:you/dotfiles.git    # or https://github.com/you/dotfiles.git
+dots init git@github.com:you/dotfiles.git
 ```
 
-Clones to `~/.files` (`--dir` to change), suggests profiles from each profile's `when`, asks you to confirm and whether this machine should install packages, then links and installs. The URL stays in git as `origin`; the machine config only stores the repo path and your choices.
+Clones to `~/.files` (`--dir` to change), suggests profiles from each profile's `when`, asks you to confirm and whether this machine installs packages, then links and installs. Scripted: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
 
-Non-interactive: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
-
-### Start from scratch
+**From scratch**
 
 ```bash
-dots init                                  # creates ~/.files: git, modules/base/, dots.toml, README.md
+dots init                                  # ~/.files with git, modules/base/, dots.toml, README.md
 dots add config ~/.config/fish -m base     # move a config into the repo and link it back
 git -C ~/.files remote add origin git@github.com:you/dotfiles.git
-dots -y                                    # commit and push (sets the upstream)
+dots -y                                    # commit and push
 ```
 
-### Repo from GNU Stow or similar (folders mirroring `$HOME`)
+**Coming from GNU Stow** (folders that mirror `$HOME`)
 
 ```bash
-dots init git@github.com:you/dotfiles.git  # no dots.toml yet: moves folders into modules/ (git mv),
-                                           # writes one profile per module and stops
-$EDITOR ~/.files/dots.toml                 # review: profiles, `when`, packages; commit the move
-dots init                                  # now sets up the machine
+dots init git@github.com:you/dotfiles.git  # moves the folders into modules/ (git mv), proposes dots.toml, stops
+$EDITOR ~/.files/dots.toml                 # review, then commit the move
+dots init                                  # sets up the machine; existing stow links are taken over
 ```
 
-Existing stow links (pointing at the old folder paths) are recognised and rewritten to the new absolute paths; nothing is copied or lost. Remove stow-specific files (`.stow-local-ignore`) when you like.
+**Other layouts** (files at the repo root, chezmoi, bare repos): move them into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`. `dots init` tells you when it finds no modules.
 
-### Other layouts (dotfiles at the repo root, chezmoi `dot_` names, bare repos)
+## Compared to
 
-dots needs module folders under `modules/`. Either move files into one (`mkdir -p ~/.files/modules/base && git -C ~/.files mv .zshrc .config modules/base/`), or start from scratch and take the real files from `$HOME` with `dots add config` (for chezmoi run `chezmoi apply` first). `dots init` explains this when it finds no module folders.
+| | dots | GNU Stow | chezmoi | yadm | dotbot |
+| --- | --- | --- | --- | --- | --- |
+| Files in `$HOME` | symlinks | symlinks | copies | the repo itself | symlinks |
+| Edit, then sync | edit + `dots` | edit + git | edit + `chezmoi re-add`/`apply` | edit + git | edit + git |
+| Per-machine selection | profiles | by hand | templates | `##os` suffixes | separate configs |
+| Packages / setup | built in | – | scripts | bootstrap script | shell commands |
+| Conflict handling | diff + adopt/restore with backup | aborts | diff/merge | git | skips/overwrites |
+| Runtime | single binary | Perl | single binary | Bash + git | Python |
+
+dots is deliberately simple: **no templating and no secret encryption.** If one file needs different content per machine, give each machine its own module (`modules/mac/…`, `modules/work/…`) or source a machine-local file (`~/.config/fish/local.fish`). If you need templates or encrypted secrets inside configs, chezmoi is the better fit.
 
 ## Commands
 
-One command per intent; flags only change how it works. For two things, run two commands: `dots && dots install`.
+One command per intent; flags only change how it runs. To do two things, run two commands: `dots && dots install`.
 
 | Command | What it does |
 | --- | --- |
-| `dots` | Daily sync: `git pull --autostash` → link → commit → show changes → ask to push. `-y` push without asking, `-m <msg>` commit message, `--dry` preview. Never installs. |
-| `dots init [url]` | Set up this machine once (see above). `--profile <p>` (repeatable), `--no-install`, `-y`, `--on-conflict` |
-| `dots install` | Packages, then setup scripts, of this machine's profiles. `--dry` |
-| `dots link` | Links only: no git, no commit. `--dry`, `--on-conflict` |
-| `dots status` | Config, profiles, modules, installs, setup scripts, link counts, git. `-v` lists every pending change |
+| `dots` | Daily sync: `git pull --autostash` → link → commit → show changes → ask to push. `-y` push without asking, `-m <msg>` message, `--dry` preview. Never installs. |
+| `dots init [url]` | Set up this machine once. `--profile <p>` (repeatable), `--no-install`, `-y`, `--on-conflict` |
+| `dots install` | Packages, then setup scripts, for this machine's profiles. `--dry` |
+| `dots link` | Links only, no git. `--dry`, `--on-conflict` |
+| `dots status` | Profiles, modules, setup scripts, link counts, git. `-v` lists each pending change |
 | `dots config` | Edit this machine's config in `$EDITOR`, then validate it |
-| `dots add config <path> -m <module>` | Move a file/folder from `$HOME` into an active module and link it back. Warns about secrets/large files (`--force`) |
-| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to profile `<p>` (default: new profile `<name>`) |
+| `dots add config <path> -m <module>` | Move a file or folder from `$HOME` into a module and link it back (warns about secrets and large files) |
+| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: a new profile `<name>`) |
 | `dots add setup <name>` | Create `setup/<name>.sh` from a template |
-| `dots unlink` | Remove the links dots created. `--copy` leaves real copies instead, `--dry` |
+| `dots unlink` | Remove the links dots created. `--copy` leaves real files instead |
 
-`--dir <path>` works with every command to use another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
+`--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 
-## dots.toml
+## Reference
+
+### Repo layout
+
+| Path | Purpose |
+| --- | --- |
+| `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is ever linked. |
+| `dots.toml` | Profiles, modules' packages, installs |
+| `setup/<name>.sh` | Setup script for the module or install `<name>` |
+
+### dots.toml
 
 ```toml
 ignore = [".backup"]                 # extra globs; .git, .gitkeep, .DS_Store are always ignored
@@ -91,10 +144,6 @@ ignore = [".backup"]                 # extra globs; .git, .gitkeep, .DS_Store ar
 [profiles.base]
 when = "always"                      # suggested on every machine
 modules = ["base"]
-
-[profiles.mac]
-when = { os = "macos" }
-modules = ["mac"]
 
 [profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
@@ -104,79 +153,48 @@ installs = ["linux"]
 [profiles.full]                      # no `when`: picked by hand
 modules = ["extended"]
 
-[modules.mac]
-brew = ["fish", "neovim", "cask:ghostty"]
-
 [modules.linux-arch]
 pacman = ["fish", "neovim"]
 mise = ["carapace"]                  # GitHub-release tools via mise, no root needed
 
-[installs.linux]                     # no folder; here only setup/linux.sh
+[installs.linux]                     # packages and/or setup/linux.sh, no folder
 ```
 
-- `when` is only used by `dots init` to suggest profiles. Afterwards the machine config decides, so installing a tool later never changes what a machine gets.
-- `os`: `macos`, `linux`, `windows`. `has_cmd`: command(s) on `PATH`. Both accept a list.
-- Package keys: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`. Each tool is installed by exactly the manager it is listed under.
-- Packages run once per manager in profile order; a failed batch is retried package by package and each failure is reported. `apt-get update` runs first; missing managers are skipped with a note.
-- A module folder that doesn't exist yet (git drops empty folders) only warns.
+- **Profiles** list modules and installs. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides, so installing a tool later never changes what a machine gets.
+- **Packages**: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`. Each tool is installed by exactly the manager it's listed under. `apt-get update` runs first; a failed batch is retried package by package and every failure is reported; missing managers are skipped with a note.
+- **Names** are unique: a name is either a module or an install.
 
-## Machine config
+### Machine config
 
-`~/.config/dots/config.toml`, written once by `dots init`, then yours:
+`~/.config/dots/config.toml`, written once by `dots init`, then yours (`dots config`):
 
 ```toml
 repo = "~/.files"
 profiles = ["base", "mac", "full"]
-installs = true        # false: only link and sync (e.g. a work machine)
+installs = true        # false: link and sync only, e.g. a work machine
 ```
 
-Unknown profiles are reported with the list of available ones.
+### Setup scripts
 
-## Setup scripts
-
-`setup/<name>.sh` runs on `dots install` (and `init`) after all packages, for each active module/install named `<name>`, in profile order, from the repo root with `DOTS_REPO` and `DOTS_OS` set:
+`setup/<name>.sh` runs on `dots install` and `dots init`, after all packages, from the repo root, with `DOTS_REPO` and `DOTS_OS` set:
 
 ```bash
-check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional
+check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional: 0 = already done
 apply() { chsh -s "$(command -v fish)"; }
 ```
 
-- `check` passes → nothing to do.
-- Otherwise `apply` runs (stopping at the first failing command), then `check` must pass.
-- Without `check`, `apply` runs every time, so keep it safe to repeat.
+If `check` passes nothing runs. Otherwise `apply` runs (stopping at its first failing command) and `check` must pass afterwards. Without `check`, `apply` runs every time, so keep it repeatable. Each script reports `ok`, `applied`, or `failed`; one failure never stops the others. Scripts whose name matches no module or install are reported.
 
-Each script reports `ok`, `applied`, or `failed`; a failure never stops the others.
-
-## Conflicts and safety
+### Safety
 
 - Links are absolute and file-level; every change is an atomic rename.
-- Identical files in `$HOME` (e.g. an app replaced a link with a copy) become links again silently.
-- Differing files show a diff: `[a]dopt` (repo takes the `$HOME` version), `[r]estore` (backup to `~/.local/state/dots/backups/`, then link), `[s]kip`, `[q]uit`. Uppercase applies to all remaining. Nothing changes until all are decided.
-- Foreign symlinks, folders in the way, or two modules providing the same file stop everything before any change.
-- Links dots no longer needs (profile removed, file deleted) are removed and empty folders pruned; `~` and `~/.config` are never removed.
+- Plan → decide → apply: foreign symlinks, folders in the way, or two modules providing the same file stop everything before the first change; conflicts are all decided before any is applied.
+- `[a]dopt` takes the `$HOME` version into the repo, `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version, `[s]kip` leaves it; uppercase applies to all.
+- Links dots no longer needs are removed and empty folders pruned, never `~` or `~/.config`. `dots unlink` only touches links dots created.
 
-## Leaving or switching tools
+## Contributing
 
-```bash
-dots unlink --copy     # every link becomes a real file; configs keep working without dots
-```
-
-Coming back later: `dots link` turns the identical copies into links again.
-
-## Development
-
-```bash
-cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-tests/container/run.sh            # real installs on Debian and Arch (needs Docker)
-```
-
-Releases are automatic ([release-please](https://github.com/googleapis/release-please)):
-
-1. Work on a branch; open a pull request whose title follows [Conventional Commits](https://www.conventionalcommits.org): `fix: …` (patch), `feat: …` (minor), `feat!: …` (breaking), or `docs:`/`chore:`/`test:`/`ci:`/`refactor:` (no release). CI and the title check must pass; PRs are squash-merged, so the title becomes the commit.
-2. After the merge, the release bot keeps a release PR open with the next version in `Cargo.toml` and the new `CHANGELOG.md` entries.
-3. Merging the release PR tags `vX.Y.Z`, creates the GitHub release, attaches binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64), and updates the Homebrew formula in [emsrdl/homebrew-tap](https://github.com/emsrdl/homebrew-tap).
-
-Repository secrets used by the release workflow: `RELEASE_PLEASE_TOKEN` (fine-grained token for this repo, Contents + Pull requests read/write, so release PRs run CI) and `HOMEBREW_TAP_TOKEN` (fine-grained token for `emsrdl/homebrew-tap`, Contents read/write).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development, tests, and how releases work. Design and invariants: [SPEC.md](SPEC.md).
 
 ## License
 
