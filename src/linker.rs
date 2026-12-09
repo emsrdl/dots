@@ -638,6 +638,24 @@ impl<'a> Linker<'a> {
         } else {
             bail!("{} is a special file; refusing", tilde(&rel));
         }
+        if !force {
+            let local = machine_local()?;
+            if md.is_file() && local(&rel) {
+                bail!(
+                    "{} is a machine-local file (local.* / *.local); keep it out of the repo, or use --force",
+                    tilde(&rel)
+                );
+            }
+            for r in files.iter().filter(|r| local(r)) {
+                writeln!(
+                    io.out,
+                    "{} keeping machine-local {} out of the repo",
+                    util::dim("note:"),
+                    tilde(r)
+                )?;
+            }
+            files.retain(|r| !local(r));
+        }
         if files.is_empty() {
             bail!("nothing to add under {}", tilde(&rel));
         }
@@ -790,6 +808,16 @@ const SUSPICIOUS: &[&str] = &[
     "cache",
 ];
 const MAX_SIZE: u64 = 1024 * 1024;
+
+/// File names of per-machine overrides (`~/.gitconfig.local`, `~/.config/fish/local.fish`)
+/// that a shared config includes; they must never be moved into the repo.
+const MACHINE_LOCAL: &[&str] = &["local.*", "?*.local"];
+
+fn machine_local() -> Result<impl Fn(&Path) -> bool> {
+    let pats: Vec<String> = MACHINE_LOCAL.iter().map(|s| s.to_string()).collect();
+    let ig = Ignore::new(&pats)?;
+    Ok(move |rel: &Path| rel.file_name().is_some_and(|n| ig.is_ignored(Path::new(n))))
+}
 
 fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
     let pats: Vec<String> = SUSPICIOUS.iter().map(|s| s.to_string()).collect();

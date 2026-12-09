@@ -54,7 +54,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
 - `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
-- `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
+- `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
 - `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`). `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
@@ -116,6 +116,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T30 | . | Repo settings (owner): `HOMEBREW_TAP_TOKEN` secret (fine-grained, `emsrdl/homebrew-tap` contents read/write); squash commit title = PR title; `protect-main` requires PR + `Check (ubuntu-latest)`, `Check (macos-latest)`, `Conventional PR title`; required `RELEASE_PLEASE_TOKEN` (fine-grained, `emsrdl/dots` contents + pull requests read/write) so release PRs trigger CI; the release workflow fails without it | — |
 | T31 | . | First release `v0.1.0` (merge the first release PR) | — |
 | T32 | x | Workflow hardening: actions pinned to commit SHAs, least-privilege `permissions` per job, no persisted checkout credentials where unneeded, build provenance attestations, Dependabot (actions + cargo, grouped, conventional prefixes) | — |
+| T33 | x | `add config` keeps machine-local overrides (`local.*`, `*.local`) out of the repo | I.cli, V11 |
 
 ## §B
 | id | date | cause | fix |

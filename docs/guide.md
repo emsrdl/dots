@@ -48,6 +48,10 @@ One command per intent; flags only change how it runs. Two things, two commands:
 
 `--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 
+## Per-machine settings
+
+Configs are the same on every machine; differences go in a local file that the shared config includes and that never enters the repo, e.g. `~/.gitconfig.local` (`[include] path = ~/.gitconfig.local`) or `~/.config/fish/local.fish` (`test -f …; and source …`). dots leaves such files alone, and `dots add config` keeps `local.*` / `*.local` files out of the repo.
+
 ## Leaving
 
 `dots unlink --copy` turns every link into a real file, so configs keep working without dots. Coming back, `dots link` turns the identical copies into links again.

@@ -711,6 +711,35 @@ fn v18_unlink_copy_materializes_files() {
 }
 
 #[test]
+fn add_config_keeps_machine_local_files_out_of_the_repo() {
+    let e = Env::with_repo("[profiles.full]\nmodules = [\"base\"]\n", &["base"]);
+    put(&e.home.join(".config/fish/config.fish"), "source local");
+    put(&e.home.join(".config/fish/local.fish"), "set -gx WORK 1");
+    put(&e.home.join(".local/bin/tool"), "#!/bin/sh");
+    let out = e.ok(&["add", "config", ".config/fish", "-m", "base"]);
+    assert!(
+        out.contains("keeping machine-local ~/.config/fish/local.fish"),
+        "{out}"
+    );
+    assert!(is_link(&e.home.join(".config/fish/config.fish")));
+    let local = e.home.join(".config/fish/local.fish");
+    assert!(!is_link(&local) && fs::read_to_string(&local).unwrap() == "set -gx WORK 1");
+    assert!(!e.repo.join("modules/base/.config/fish/local.fish").exists());
+
+    put(&e.home.join(".gitconfig.local"), "[user]");
+    let out = e.fail(&["add", "config", ".gitconfig.local", "-m", "base"]);
+    assert!(
+        out.contains("machine-local") && out.contains("--force"),
+        "{out}"
+    );
+    e.ok(&["add", "config", ".gitconfig.local", "-m", "base", "--force"]);
+
+    // `.local` as a folder name is not machine-local
+    e.ok(&["add", "config", ".local/bin/tool", "-m", "base"]);
+    assert!(is_link(&e.home.join(".local/bin/tool")));
+}
+
+#[test]
 fn add_module_creates_folder_and_extends_profile() {
     let e = Env::with_repo(
         "# keep me\n[profiles.full]\nmodules = [\"base\"]\n",
