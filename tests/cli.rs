@@ -577,6 +577,20 @@ fn v17_installs_false_init_and_sync_never_install() {
 }
 
 #[test]
+fn orphan_setup_scripts_are_reported() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    put(&e.repo.join("setup/base.sh"), "apply() { :; }\n");
+    put(&e.repo.join("setup/bsae.sh"), "apply() { :; }\n");
+    for args in [&["status"][..], &["install", "--dry"][..]] {
+        let out = e.ok(args);
+        assert!(
+            out.contains("setup/bsae.sh never runs") && !out.contains("setup/base.sh never runs"),
+            "{args:?}: {out}"
+        );
+    }
+}
+
+#[test]
 fn add_setup_creates_working_template() {
     let e = Env::with_repo(SCRIPTED, &["base"]);
     let out = e.fail(&["add", "setup", "nope"]);

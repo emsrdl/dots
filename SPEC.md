@@ -29,6 +29,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 ### I.setup (`<repo>/setup/<name>.sh`, optional per module/install)
 - Bash, defines `apply()` (required) and `check()` (optional, exit 0 = already set up). Sourced with `cwd = <repo>`, env `DOTS_REPO`, `DOTS_OS`, inherited stdio.
 - Template via `dots add setup <name>`.
+- A `setup/*.sh` whose name is neither a module nor an install is reported by `dots status` and `dots install` (it would never run).
 
 ### I.config (`~/.config/dots/config.toml`, per machine)
 - `repo: path` (default `~/.files`, `~` expanded), `profiles: [str]`, `installs: bool` (default `true`; `false` = only link + sync).
@@ -108,6 +109,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T25 | x | `DOTS.md` kept in sync with the running dots version (marker, sync + init, dry/status report) | I.cli, V1, V19 |
 | T26 | x | Remove `DOTS.md` (docs live in the dots README) | I.cli |
 | T27 | x | One job per file: `main.rs` CLI + dispatch, `commands.rs` command logic, `config.rs` machine config, `state.rs` link state + backups, `util::write_atomic`, `Git::mv`, setup template beside the setup protocol in `install.rs` | V12 |
+| T28 | x | Warn about setup scripts without a module/install of that name | I.setup |
 
 ## §B
 | id | date | cause | fix |
