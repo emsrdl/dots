@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/emsrdl/dots/compare/v0.2.0...v0.3.0) (2026-12-10)
+
+
+### Features
+
+* install.sh, dots self-update and update hint in status ([#17](https://github.com/emsrdl/dots/issues/17)) ([d977dac](https://github.com/emsrdl/dots/commit/d977dacb87476dbc978d2d8032c52b9725531da2))
+
+
+### Bug Fixes
+
+* profiles typed at dots init add to the suggestions ([#16](https://github.com/emsrdl/dots/issues/16)) ([9631d6c](https://github.com/emsrdl/dots/commit/9631d6ccebaaa99fd8607f0ca6541b2a01acb237))
+
 ## [0.2.0](https://github.com/emsrdl/dots/compare/v0.1.2...v0.2.0) (2026-12-10)
 
 
