@@ -96,6 +96,51 @@ fn parse_shortstat(s: &str) -> Stat {
     st
 }
 
+/// Unified diff of two files via `git diff --no-index`, independent of the
+/// user's git config (plain Myers, 3 lines of context, no function names in
+/// hunk headers): the hunks, or `None` for binary or non-UTF-8 files.
+pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
+    let out = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-indent-heuristic",
+            "--",
+        ])
+        .arg(a)
+        .arg(b)
+        .output()
+        .context("running git (is it installed?)")?;
+    // Exit 1 = the files differ.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        bail!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let Ok(text) = String::from_utf8(out.stdout) else {
+        return Ok(None);
+    };
+    if text.lines().any(|l| l.starts_with("Binary files")) {
+        return Ok(None);
+    }
+    Ok(Some(
+        text.lines()
+            .skip_while(|l| !l.starts_with("@@"))
+            .map(|l| match l.strip_prefix("@@").and_then(|r| r.find("@@")) {
+                // `@@ -1,2 +1,2 @@ fn main() {` → `@@ -1,2 +1,2 @@`
+                Some(end) => format!("{}\n", &l[..end + 4]),
+                None => format!("{l}\n"),
+            })
+            .collect(),
+    ))
+}
+
 /// Short host name for default commit messages.
 pub fn hostname() -> String {
     Command::new("hostname")
@@ -458,6 +503,43 @@ mod tests {
         std::fs::write(bdir.join("f"), "mine\n").unwrap();
         let e = b.pull().unwrap_err().to_string();
         assert!(e.contains("conflicts in f"), "{e}");
+    }
+
+    #[test]
+    fn diff_files_text_and_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        std::fs::write(&a, "one\ntwo\n").unwrap();
+        std::fs::write(&b, "one\nthree\n").unwrap();
+        std::fs::write(&c, b"a\0b").unwrap();
+        let (x, y) = (tmp.path().join("x"), tmp.path().join("y"));
+        std::fs::write(&x, b"\xff\n").unwrap();
+        std::fs::write(&y, b"\xfe\n").unwrap();
+        assert_eq!(
+            diff_files(&x, &y).unwrap(),
+            None,
+            "non-UTF-8 counts as binary"
+        );
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(
+            d.starts_with("@@") && d.contains("-two\n") && d.contains("+three\n"),
+            "{d}"
+        );
+        // no function name after the hunk range
+        let body: String = (1..=12).map(|i| format!("  line{i}\n")).collect();
+        std::fs::write(&a, format!("fn f() {{\n{body}}}\n")).unwrap();
+        std::fs::write(
+            &b,
+            format!("fn f() {{\n{}}}\n", body.replace("line9", "LINE9")),
+        )
+        .unwrap();
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(d.lines().next().unwrap().ends_with(" @@"), "{d}");
+        assert_eq!(diff_files(&a, &c).unwrap(), None);
     }
 
     #[test]

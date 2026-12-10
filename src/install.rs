@@ -32,7 +32,8 @@ fn push_unique(dst: &mut Vec<String>, item: &str) {
 impl Plan {
     pub fn collect(m: &Manifest, sel: &Selection, repo: &Path) -> Plan {
         let mut p = Plan::default();
-        for unit in sel.units() {
+        // Modules then installs: the order packages and setup scripts run in.
+        for unit in sel.modules.iter().chain(&sel.installs) {
             if let Some(pk) = m.packages(unit) {
                 for b in &pk.brew {
                     match b.strip_prefix("cask:") {

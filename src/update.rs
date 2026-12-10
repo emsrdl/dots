@@ -254,37 +254,24 @@ fn fresh(cache: &str, now: u64) -> Option<String> {
         .then(|| field(cache, "latest").unwrap_or("").to_string())
 }
 
-/// Asks GitHub, at most one process at a time: `<cache>.lock` serialises
-/// refreshes, freshness is re-checked under it, and the check is stamped
-/// before the request. `None` if another process holds the lock.
-fn refresh(cache: &Path, now: u64, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
-    let lock = cache.with_extension("lock");
-    fs::create_dir_all(cache.parent()?).ok()?;
-    // A lock older than a minute was left by a killed process.
-    let stale = fs::metadata(&lock)
-        .and_then(|m| m.modified())
-        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60));
-    if stale {
-        let _ = fs::remove_file(&lock);
+/// Asks GitHub and caches the answer. The check is stamped before the
+/// request, so later runs that day reuse it; if the stamp cannot be written
+/// nothing is asked. A failed request (offline) writes nothing, so it never
+/// overwrites an answer a parallel run just stored.
+fn refresh(cache: &Path, old: &str, now: u64, fetch: impl FnOnce() -> Option<String>) -> String {
+    let stamp =
+        |v: &str| util::write_atomic(cache, format!("checked={now}\nlatest={v}\n").as_bytes());
+    let prev = field(old, "latest").unwrap_or_default().to_string();
+    if stamp(&prev).is_err() {
+        return prev;
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .ok()?;
-    let old = fs::read_to_string(cache).unwrap_or_default();
-    let latest = fresh(&old, now).unwrap_or_else(|| {
-        let stamp = |v: &str| {
-            let _ = util::write_atomic(cache, format!("checked={now}\nlatest={v}\n").as_bytes());
-        };
-        let prev = field(&old, "latest").unwrap_or_default().to_string();
-        stamp(&prev);
-        let v = fetch().unwrap_or(prev);
-        stamp(&v);
-        v
-    });
-    let _ = fs::remove_file(&lock);
-    Some(latest)
+    match fetch() {
+        Some(v) => {
+            let _ = stamp(&v);
+            v
+        }
+        None => prev,
+    }
 }
 
 /// Update hint for `dots status`, e.g. `0.3.0 available · dots self-update`.
@@ -297,10 +284,9 @@ pub fn hint(home: &Path) -> Option<String> {
     }
     let cache = state::dir(home).join("update-check");
     let now = util::now_secs();
-    let read = || fs::read_to_string(&cache).unwrap_or_default();
-    let latest = fresh(&read(), now)
-        .or_else(|| refresh(&cache, now, || latest(Some(3)).ok()))
-        .unwrap_or_else(|| field(&read(), "latest").unwrap_or_default().to_string());
+    let old = fs::read_to_string(&cache).unwrap_or_default();
+    let latest =
+        fresh(&old, now).unwrap_or_else(|| refresh(&cache, &old, now, || latest(Some(3)).ok()));
     let (_, method) = installed().ok()?;
     newer(&latest, VERSION).then(|| format!("{latest} available · {}", method.upgrade()))
 }
@@ -356,40 +342,42 @@ mod tests {
     }
 
     #[test]
-    fn v21_one_refresh_at_a_time() {
+    fn v21_check_is_stamped_before_the_request() {
         let tmp = tempfile::tempdir().unwrap();
         let cache = tmp.path().join("update-check");
-        fs::write(&cache, "checked=1\nlatest=0.1.0\n").unwrap();
-
-        // another process holds the lock: no request, cache untouched
-        fs::write(cache.with_extension("lock"), "").unwrap();
-        assert_eq!(refresh(&cache, 1_000_000, || panic!("fetched")), None);
-        assert_eq!(
-            fs::read_to_string(&cache).unwrap(),
-            "checked=1\nlatest=0.1.0\n"
-        );
-        fs::remove_file(cache.with_extension("lock")).unwrap();
-
-        // stamped before the request, result stored, lock released
-        let v = refresh(&cache, 1_000_000, || {
-            assert!(
-                fs::read_to_string(&cache)
-                    .unwrap()
-                    .starts_with("checked=1000000")
-            );
+        let old = "checked=1\nlatest=0.1.0\n";
+        let v = refresh(&cache, old, 1_000_000, || {
+            let during = fs::read_to_string(&cache).unwrap();
+            assert_eq!(during, "checked=1000000\nlatest=0.1.0\n", "stamped first");
             Some("0.3.0".into())
         });
-        assert_eq!(v.as_deref(), Some("0.3.0"));
-        assert!(!cache.with_extension("lock").exists());
-        // fresh now: a second refresh does not ask again
+        assert_eq!(v, "0.3.0");
+        let now = fs::read_to_string(&cache).unwrap();
         assert_eq!(
-            refresh(&cache, 1_000_001, || panic!("fetched twice")).as_deref(),
-            Some("0.3.0")
+            fresh(&now, 1_000_001).as_deref(),
+            Some("0.3.0"),
+            "no second request today"
         );
-        // offline keeps the previous answer
         assert_eq!(
-            refresh(&cache, 9_000_000, || None).as_deref(),
-            Some("0.3.0")
+            refresh(&cache, &now, 9_000_000, || None),
+            "0.3.0",
+            "offline keeps it"
+        );
+
+        // a parallel run stores a newer answer during our failed request: kept
+        let v = refresh(&cache, &now, 9_000_000, || {
+            fs::write(&cache, "checked=9000000\nlatest=0.4.0\n").unwrap();
+            None
+        });
+        assert_eq!(v, "0.3.0");
+        assert!(fs::read_to_string(&cache).unwrap().contains("latest=0.4.0"));
+
+        // unwritable cache: no request at all
+        let blocked = tmp.path().join("file").join("update-check");
+        fs::write(tmp.path().join("file"), "").unwrap();
+        assert_eq!(
+            refresh(&blocked, &now, 9_000_000, || panic!("asked")),
+            "0.3.0"
         );
     }
 
