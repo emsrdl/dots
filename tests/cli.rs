@@ -50,6 +50,7 @@ impl Env {
             .env("GIT_CONFIG_GLOBAL", self.root.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("NO_COLOR", "1")
+            .env("DOTS_NO_UPDATE_CHECK", "1")
             .stdin(Stdio::null());
         c
     }
@@ -655,6 +656,30 @@ fn add_module_creates_the_missing_folder_of_a_listed_module() {
         "dots.toml unchanged"
     );
     e.fail(&["add", "module", "tools"]);
+}
+
+#[test]
+fn v21_status_update_hint_uses_daily_cache() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let cache = e.home.join(".local/state/dots/update-check");
+    e.ok(&["status"]);
+    assert!(!cache.exists(), "DOTS_NO_UPDATE_CHECK must skip the check");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    put(&cache, &format!("checked={now}\nlatest=99.0.0\n"));
+    let o = e
+        .cmd(&["status"])
+        .env_remove("DOTS_NO_UPDATE_CHECK")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("update") && out.contains("99.0.0 available"),
+        "{out}"
+    );
 }
 
 #[test]
