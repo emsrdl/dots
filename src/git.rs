@@ -96,6 +96,41 @@ fn parse_shortstat(s: &str) -> Stat {
     st
 }
 
+/// Unified diff of two files via `git diff --no-index` (the user's external
+/// diff and textconv ignored): the hunks, or `None` for binary files.
+pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
+    let out = Command::new("git")
+        .args([
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+        ])
+        .arg(a)
+        .arg(b)
+        .output()
+        .context("running git (is it installed?)")?;
+    // Exit 1 = the files differ.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        bail!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    if text.lines().any(|l| l.starts_with("Binary files")) {
+        return Ok(None);
+    }
+    Ok(Some(
+        text.lines()
+            .skip_while(|l| !l.starts_with("@@"))
+            .map(|l| format!("{l}\n"))
+            .collect(),
+    ))
+}
+
 /// Short host name for default commit messages.
 pub fn hostname() -> String {
     Command::new("hostname")
@@ -458,6 +493,25 @@ mod tests {
         std::fs::write(bdir.join("f"), "mine\n").unwrap();
         let e = b.pull().unwrap_err().to_string();
         assert!(e.contains("conflicts in f"), "{e}");
+    }
+
+    #[test]
+    fn diff_files_text_and_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        std::fs::write(&a, "one\ntwo\n").unwrap();
+        std::fs::write(&b, "one\nthree\n").unwrap();
+        std::fs::write(&c, b"a\0b").unwrap();
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(
+            d.starts_with("@@") && d.contains("-two\n") && d.contains("+three\n"),
+            "{d}"
+        );
+        assert_eq!(diff_files(&a, &c).unwrap(), None);
     }
 
     #[test]

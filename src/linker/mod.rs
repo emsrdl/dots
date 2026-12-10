@@ -10,8 +10,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use similar::TextDiff;
 
+use crate::git;
 use crate::manifest::{Ignore, Manifest, module_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
@@ -377,15 +377,37 @@ impl<'a> Linker<'a> {
         )
     }
 
+    /// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
     fn diff(&self, it: &Item) -> Result<String> {
-        let repo = fs::read(&it.src)?;
-        let home = fs::read(self.home.join(&it.rel))?;
-        Ok(render_diff(
-            &repo,
-            &home,
-            &self.repo_label(&it.src),
-            &tilde(&it.rel),
-        ))
+        let home = self.home.join(&it.rel);
+        let (from, to) = (self.repo_label(&it.src), tilde(&it.rel));
+        let Some(hunks) = git::diff_files(&it.src, &home)? else {
+            let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+            return Ok(format!(
+                "Binary files {from} ({} bytes) and {to} ({} bytes) differ\n",
+                size(&it.src),
+                size(&home)
+            ));
+        };
+        let mut out = format!(
+            "{}\n{}\n",
+            ui::bold(&format!("--- {from}")),
+            ui::bold(&format!("+++ {to}"))
+        );
+        for l in hunks.lines() {
+            let colored = if l.starts_with("@@") {
+                ui::cyan(l)
+            } else if l.starts_with('+') {
+                ui::green(l)
+            } else if l.starts_with('-') {
+                ui::red(l)
+            } else {
+                l.to_string()
+            };
+            out.push_str(&colored);
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     /// V3: every decision is collected before anything is applied.
@@ -708,42 +730,6 @@ fn prune(mut dir: &Path, home: &Path) {
             None => break,
         }
     }
-}
-
-/// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
-fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str) -> String {
-    let text = match (std::str::from_utf8(repo), std::str::from_utf8(home)) {
-        (Ok(a), Ok(b)) if !a.contains('\0') && !b.contains('\0') => Some((a, b)),
-        _ => None,
-    };
-    let Some((a, b)) = text else {
-        return format!(
-            "Binary files {repo_label} ({} bytes) and {home_label} ({} bytes) differ\n",
-            repo.len(),
-            home.len()
-        );
-    };
-    let diff = TextDiff::from_lines(a, b)
-        .unified_diff()
-        .context_radius(3)
-        .header(repo_label, home_label)
-        .to_string();
-    diff.lines()
-        .map(|l| {
-            let colored = if l.starts_with("+++") || l.starts_with("---") {
-                ui::bold(l)
-            } else if l.starts_with('+') {
-                ui::green(l)
-            } else if l.starts_with('-') {
-                ui::red(l)
-            } else if l.starts_with("@@") {
-                ui::cyan(l)
-            } else {
-                l.to_string()
-            };
-            colored + "\n"
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------- tests
@@ -1191,13 +1177,5 @@ mod tests {
         assert!(t.home.join(".env.local").is_symlink());
 
         assert!(t.add(".x", "bad name", false).is_err());
-    }
-
-    #[test]
-    fn binary_diff_is_safe() {
-        let d = render_diff(b"a\0b", b"c", "repo/x", "~/x");
-        assert!(d.starts_with("Binary files"));
-        let d = render_diff(b"one\ntwo\n", b"one\nthree\n", "repo/x", "~/x");
-        assert!(d.contains("-two") && d.contains("+three"));
     }
 }

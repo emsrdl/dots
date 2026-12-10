@@ -61,16 +61,6 @@ pub struct Selection {
     pub installs: Vec<String>,
 }
 
-impl Selection {
-    /// Modules then installs: the order packages and setup scripts run in.
-    pub fn units(&self) -> impl Iterator<Item = &str> {
-        self.modules
-            .iter()
-            .chain(&self.installs)
-            .map(String::as_str)
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
