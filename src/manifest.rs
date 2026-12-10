@@ -684,18 +684,47 @@ fn subdirs(dir: &Path) -> Vec<String> {
     v
 }
 
-/// Module folders of a repo without `dots.toml`: `(names, already under modules/)`.
-/// Without `modules/`, top-level folders (stow layout) are the candidates.
-pub fn find_modules(repo: &Path) -> (Vec<String>, bool) {
+/// Module folders of a repo without `dots.toml`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Found {
+    pub names: Vec<String>,
+    /// Top-level folders left alone: they don't mirror `$HOME` (V23).
+    pub skipped: Vec<String>,
+    /// Already under `modules/`.
+    pub under_modules: bool,
+}
+
+/// A folder mirrors `$HOME` if a dotfile or dot-folder sits at its top
+/// (`.config`, `.zshrc`), like every stow package.
+fn mirrors_home(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .any(|n| n.starts_with('.') && !BUILTIN_IGNORE.contains(&n.as_str()))
+}
+
+/// Folders under `modules/`, or else the top-level folders that mirror
+/// `$HOME` (stow layout); other top-level folders are reported, never moved.
+pub fn find_modules(repo: &Path) -> Found {
     let under = repo.join(MODULES_DIR);
     if under.is_dir() {
-        return (subdirs(&under), true);
+        return Found {
+            names: subdirs(&under),
+            skipped: Vec::new(),
+            under_modules: true,
+        };
     }
-    let names = subdirs(repo)
+    let (names, skipped) = subdirs(repo)
         .into_iter()
         .filter(|n| !NON_MODULE_DIRS.contains(&n.as_str()))
-        .collect();
-    (names, false)
+        .partition(|n| mirrors_home(&repo.join(n)));
+    Found {
+        names,
+        skipped,
+        under_modules: false,
+    }
 }
 
 /// `dots.toml` text with one profile per module.
@@ -1033,20 +1062,22 @@ pacman = ["ghostty"]
     #[test]
     fn infer_from_existing_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        for d in [
-            "base",
-            "mac",
-            "linux-arch",
-            "linux-debian",
-            "extended",
-            "scripts",
-            "setup",
-            ".git",
-        ] {
+        for d in ["base", "mac", "linux-arch", "linux-debian", "extended"] {
+            std::fs::create_dir_all(tmp.path().join(d).join(".config")).unwrap();
+        }
+        for d in ["scripts", "setup", ".git", "src"] {
             std::fs::create_dir(tmp.path().join(d)).unwrap();
         }
-        let (n, under) = find_modules(tmp.path());
-        assert!(!under);
+        std::fs::write(tmp.path().join("src/main.rs"), "").unwrap();
+        std::fs::write(tmp.path().join("src/.DS_Store"), "").unwrap();
+        let found = find_modules(tmp.path());
+        assert!(!found.under_modules);
+        assert_eq!(
+            found.skipped,
+            vec!["src"],
+            "no dotfiles: not a $HOME mirror"
+        );
+        let n = found.names;
         assert_eq!(
             n,
             vec!["base", "extended", "linux-arch", "linux-debian", "mac"]
@@ -1066,7 +1097,8 @@ pacman = ["ghostty"]
         assert_eq!(m.profiles["mac"].modules, vec!["mac"]);
 
         std::fs::create_dir_all(tmp.path().join("modules/work")).unwrap();
-        assert_eq!(find_modules(tmp.path()), (vec!["work".to_string()], true));
+        let found = find_modules(tmp.path());
+        assert!(found.under_modules && found.names == ["work"] && found.skipped.is_empty());
     }
 
     #[test]

@@ -51,7 +51,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
   1. Machine config already exists → error (edit it instead).
   2. `url` → clone into repo dir (absent or empty).
   3. Repo dir absent → greenfield: `git init -b main`, `modules/base/`, `dots.toml`, `README.md`.
-  4. Repo dir without `dots.toml` → modules from `modules/*`, or else top-level folders (minus `scripts`, `assets`, `docs`, `setup`, hidden) moved into `modules/` (`git mv`); write inferred `dots.toml` (one profile per module) and stop for review; no module folders → error explaining the layout, nothing written.
+  4. Repo dir without `dots.toml` → modules from `modules/*`, or else top-level folders that mirror `$HOME` (V23; minus `scripts`, `assets`, `docs`, `setup`, hidden) moved into `modules/` (`git mv`); write inferred `dots.toml` (one profile per module) and stop for review; no module folders → error explaining the layout, nothing written.
   5. Otherwise: suggest profiles (`--profile` or matching `when`); interactively (unless `-y`/non-TTY) typed profiles are added to the suggestions (duplicates ignored), never replace them; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
 - `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
 - `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
@@ -96,6 +96,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V20: `self-update` replaces the binary only after the archive's SHA-256 matches `SHA256SUMS` and the unpacked binary reports the expected `--version`; unpacked next to the binary, then one `rename`; any failure leaves the old binary byte-identical.
 - V21: `dots status` asks GitHub for the latest release once per 24 h (3 s timeout, silent on failure; the check is stamped before the request, so only runs started at the same moment can both ask), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
 - V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
+- V23: `dots init` on a repo without `dots.toml` and `modules/` treats a top-level folder as a module only if a dotfile or dot-folder sits at its top (`.config`, `.zshrc`; not `.git`/`.gitkeep`/`.DS_Store`); other folders are left in place and named; none → error naming them, nothing changed (a clone made by this `init <url>` is removed again).
 
 ## §T
 | id | status | task | cites |
@@ -155,3 +156,4 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | B5 | 2026-12-09 | release workflow read the release PR number from release-please's `pr` output, which is empty when the PR is only updated → `fromJSON('')` failed the job | T34 (find the PR by its `autorelease: pending` label) |
 | B6 | 2026-12-10 | release-please published v0.1.0 before binaries were attached; with immutable releases the upload was rejected (HTTP 422), leaving v0.1.0 without assets | T36 (draft release, build from `sha`, attach, then publish) |
 | B7 | 2026-12-10 | with draft releases, release-please planned the next release PR in the same run as the untagged 0.1.1 draft, fell back to `bootstrap-sha` and opened a spurious 0.2.0 PR re-listing released commits (flagged by Copilot on #7, missed before merge) | T37 (release, tag, then plan the PR in a separate step) |
+| B8 | 2026-12-10 | `dots init <url>` with the wrong URL cloned a code repo (the dots source), took every top-level folder for a stow package and moved `src`, `tests` into `modules/` | V23 (test `v23_init_only_moves_folders_that_mirror_home`) |

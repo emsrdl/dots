@@ -30,6 +30,7 @@ pub fn cmd_init(
         );
     }
     let repo = repo_dir(dir, None, &home)?;
+    let existed = repo.exists();
 
     if let Some(url) = url {
         if repo.exists() && fs::read_dir(&repo)?.next().is_some() {
@@ -63,12 +64,47 @@ pub fn cmd_init(
     }
 
     if !repo.join(MANIFEST).exists() {
-        let (names, under_modules) = manifest::find_modules(&repo);
+        let found = manifest::find_modules(&repo);
+        let (names, under_modules) = (found.names, found.under_modules);
+        let skipped = (!found.skipped.is_empty()).then(|| {
+            let verb = if found.skipped.len() == 1 {
+                "has"
+            } else {
+                "have"
+            };
+            format!(
+                "{} {verb} no dotfiles inside, like .config or .zshrc",
+                found.skipped.join(", ")
+            )
+        });
         if names.is_empty() {
+            let why = skipped.map(|s| format!(": {s}")).unwrap_or_default();
+            if let Some(url) = url {
+                // Cloned by this run into an absent or empty dir: undo it,
+                // keeping a folder that was there (and its permissions).
+                if existed {
+                    for entry in fs::read_dir(&repo)? {
+                        let path = entry?.path();
+                        if path.is_dir() && !path.is_symlink() {
+                            fs::remove_dir_all(&path)?;
+                        } else {
+                            fs::remove_file(&path)?;
+                        }
+                    }
+                } else {
+                    fs::remove_dir_all(&repo)?;
+                }
+                bail!(
+                    "{url} doesn't look like a dotfiles repo{why}. Removed the clone again; check the URL"
+                );
+            }
             bail!(
-                "no module folders in {0}. dots links folders in {MODULES_DIR}/ that mirror $HOME, e.g. {MODULES_DIR}/base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `mkdir -p {0}/{MODULES_DIR}/base && git -C {0} mv .zshrc .config {MODULES_DIR}/base/`), then run `dots init` again",
+                "no module folders in {0}{why}. dots links folders in {MODULES_DIR}/ that mirror $HOME, e.g. {MODULES_DIR}/base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `mkdir -p {0}/{MODULES_DIR}/base && git -C {0} mv .zshrc .config {MODULES_DIR}/base/`), then run `dots init` again",
                 repo.display()
             );
+        }
+        if let Some(s) = skipped {
+            eprintln!("{}", ui::warn(&format!("left in place, not modules: {s}")));
         }
         let src = manifest::infer_manifest(&names)?;
         if !under_modules {
