@@ -78,7 +78,7 @@ The script picks the release for your OS and CPU and checks it against the relea
 curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh -s -- init git@github.com:you/dotfiles.git
 ```
 
-Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`. Shell completion and updates: see the [guide](docs/guide.md#shell-completion).
+Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), `mise use -g github:emsrdl/dots`, or `cargo install --git https://github.com/emsrdl/dots`. Shell completion and updates: see the [guide](docs/guide.md#shell-completion).
 
 ## Getting started
 

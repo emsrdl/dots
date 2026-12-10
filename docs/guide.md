@@ -71,7 +71,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 
 ## Changing dots.toml
 
-There is no separate apply step: `dots` reads `dots.toml` on every run, links new files of active modules and removes links of modules no longer active, here and on every other machine at its next `dots`. Packages and setup scripts follow with `dots install`.
+No apply step: every `dots` reads `dots.toml`, links new files of active modules and removes links of inactive ones, on each machine at its next run. Packages and setup scripts follow with `dots install`.
 
 A new module:
 
@@ -81,11 +81,16 @@ dots add config ~/.config/foo -m foo       # move the config in, link it back
 dots                                       # commit, push
 ```
 
-`dots check` tells you whether `dots.toml` is valid and linking would work, before anything changes. dots warns about a module or install that no profile uses, a profile module without a folder (create `modules/foo/` or run `dots add module foo`), and a setup script whose name matches nothing.
+`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about modules or installs no profile uses, profile modules without a folder, and setup scripts that match nothing.
 
 ## Per-machine settings
 
-Configs are the same on every machine; differences go in a local file that the shared config includes and that never enters the dotfiles repo, e.g. `~/.gitconfig.local` (`[include] path = ~/.gitconfig.local`) or `~/.config/fish/local.fish` (`test -f …; and source …`). dots leaves such files alone, and `dots add config` keeps `local.*` / `*.local` files out of the repo.
+Configs are the same on every machine. Differences go in a local file that the shared config includes:
+
+- `~/.gitconfig.local` via `[include] path = ~/.gitconfig.local`
+- `~/.config/fish/local.fish` via `test -f …; and source …`
+
+dots leaves them alone, and `dots add config` keeps `local.*` / `*.local` files out of the dotfiles repo.
 
 ## Shell completion
 
@@ -101,9 +106,16 @@ The bash line needs the `bash-completion` package; without it, add `eval "$(dots
 
 ## Updating
 
-`dots self-update` downloads the latest release, checks it against `SHA256SUMS` and that it runs, then replaces the binary in one step; any failure leaves the old one in place. Installed with Homebrew or cargo, it only tells you the right command (`brew upgrade dots`). `dots status` shows `update  0.3.0 available · dots self-update` when a release is out; it asks GitHub at most once a day and stays silent offline (`DOTS_NO_UPDATE_CHECK=1` turns it off).
+`dots self-update` installs the latest release, checked against `SHA256SUMS`; on any failure the old binary stays. With Homebrew: `brew upgrade dots`.
 
-dots never updates itself on its own. To update a server automatically, run `dots self-update` from a daily systemd user timer:
+`dots status` mentions a new release, checked at most once a day (`DOTS_NO_UPDATE_CHECK=1` turns that off). dots never updates itself; on a server, run `dots self-update` daily from cron:
+
+```
+0 4 * * * $HOME/.local/bin/dots self-update
+```
+
+<details>
+<summary>Or with a systemd user timer</summary>
 
 ```ini
 # ~/.config/systemd/user/dots-update.service
@@ -123,10 +135,10 @@ WantedBy=timers.target
 
 ```bash
 systemctl --user enable --now dots-update.timer
-loginctl enable-linger "$USER"     # keep user timers running without a login session
+loginctl enable-linger "$USER"     # keep the timer running without a login session
 ```
 
-Or with cron: `0 4 * * * $HOME/.local/bin/dots self-update`. Both files can live in a module, so every server gets them from your dotfiles repo. Already using mise? `mise use -g github:emsrdl/dots` installs dots from the same releases and `mise upgrade` updates it.
+</details>
 
 ## Leaving
 
