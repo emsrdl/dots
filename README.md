@@ -70,6 +70,8 @@ mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfu
 mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
 ```
 
+The bash line needs the `bash-completion` package; without it, add `source <(dots completions bash)` to `~/.bashrc`.
+
 ### Updating
 
 `dots self-update` (Homebrew: `brew upgrade dots`). `dots status` mentions a new release, checked at most once a day; `DOTS_NO_UPDATE_CHECK=1` turns that off. Automatic updates on a server: see the [guide](docs/guide.md#updating).
