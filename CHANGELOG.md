@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/emsrdl/dots/compare/v0.4.0...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* shell completions for fish, zsh and bash ([#27](https://github.com/emsrdl/dots/issues/27)) ([14c247c](https://github.com/emsrdl/dots/commit/14c247c9f6d21d7c268e3a5f99aa47cd314fb0cf))
+
+
+### Bug Fixes
+
+* dots init only takes folders that mirror $HOME for modules ([#26](https://github.com/emsrdl/dots/issues/26)) ([46804b4](https://github.com/emsrdl/dots/commit/46804b4c54851d509a7df4b7b3f3af44393148d7))
+
 ## [0.4.0](https://github.com/emsrdl/dots/compare/v0.3.0...v0.4.0) (2026-12-10)
 
 
