@@ -1,15 +1,14 @@
-//! Shared helpers: paths, atomic files, OS/command detection, lexical path math, UTC time, TTY/ANSI.
+//! Shared helpers: `$HOME`, atomic files, OS/command detection, lexical path math, UTC time.
 
 use std::env;
-use std::fs::{self, File, OpenOptions};
-use std::io::IsTerminal;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-// ---------------------------------------------------------------- paths (I.state)
+// ---------------------------------------------------------------- paths
 
 /// `$HOME` from the env var (never `dirs`/getpwuid) so tests can isolate it.
 pub fn home() -> Result<PathBuf> {
@@ -19,28 +18,6 @@ pub fn home() -> Result<PathBuf> {
         bail!("HOME must be an absolute path, got {}", h.display());
     }
     Ok(h)
-}
-
-/// Tool-managed, machine-local; never inside the synced repo.
-pub fn state_dir(home: &Path) -> PathBuf {
-    home.join(".local/state/dots")
-}
-
-/// User-edited machine config.
-pub fn config_path(home: &Path) -> PathBuf {
-    home.join(".config/dots/config.toml")
-}
-
-pub fn state_path(home: &Path) -> PathBuf {
-    state_dir(home).join("state.toml")
-}
-
-pub fn backups_dir(home: &Path) -> PathBuf {
-    state_dir(home).join("backups")
-}
-
-pub fn default_repo(home: &Path) -> PathBuf {
-    home.join(".files")
 }
 
 /// Expand a leading `~` / `~/` and make relative paths absolute against cwd.
@@ -68,39 +45,45 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Atomically replace `path` with `data`: readers see the old or the new
-/// content, never a torn write. Parent dirs are created as needed.
+/// Replace `target` with what `make` creates at a temp path beside it (same
+/// directory, so the final `rename` is atomic). The temp never outlives a failure.
+pub fn replace_atomic(target: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let dir = target
+        .parent()
+        .with_context(|| format!("{} has no parent", target.display()))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let res = make(&tmp).and_then(|()| {
+        fs::rename(&tmp, target).with_context(|| format!("replacing {}", target.display()))
+    });
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Atomically replace `path` with `data`, keeping its mode: readers see the
+/// old or the new content, never a torn write. Parent dirs are created.
 pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     let dir = path
         .parent()
         .with_context(|| format!("{} has no parent", path.display()))?;
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
-    let res = (|| -> Result<()> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .with_context(|| format!("creating {}", tmp.display()))?;
+    replace_atomic(path, |tmp| {
+        let mut f = File::create_new(tmp).with_context(|| format!("creating {}", tmp.display()))?;
         // Keep the mode of the file being replaced (e.g. a 0600 repo file on adopt).
         if let Ok(meta) = fs::metadata(path) {
             f.set_permissions(meta.permissions())?;
         }
         f.write_all(data)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-            .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
-        // Persist the rename itself.
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
-        Ok(())
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
+        Ok(f.sync_all()?)
+    })?;
+    // Persist the rename itself.
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
     }
-    res
+    Ok(())
 }
 
 // ---------------------------------------------------------------- OS / commands
@@ -271,7 +254,7 @@ pub fn civil_utc(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, h, mi, s)
 }
 
-fn now_secs() -> u64 {
+pub fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -296,48 +279,6 @@ pub fn timestamp_compact() -> String {
 
 pub fn timestamp_human() -> String {
     timestamp_human_at(now_secs())
-}
-
-// ---------------------------------------------------------------- TTY / ANSI
-
-pub fn stdin_is_tty() -> bool {
-    std::io::stdin().is_terminal()
-}
-
-pub fn stdout_is_tty() -> bool {
-    std::io::stdout().is_terminal()
-}
-
-/// Color only on a TTY and when `NO_COLOR` is unset (https://no-color.org).
-pub fn color_enabled() -> bool {
-    stdout_is_tty() && env::var_os("NO_COLOR").is_none()
-}
-
-fn paint(code: &str, s: &str) -> String {
-    if color_enabled() {
-        format!("\x1b[{code}m{s}\x1b[0m")
-    } else {
-        s.to_string()
-    }
-}
-
-pub fn red(s: &str) -> String {
-    paint("31", s)
-}
-pub fn green(s: &str) -> String {
-    paint("32", s)
-}
-pub fn yellow(s: &str) -> String {
-    paint("33", s)
-}
-pub fn cyan(s: &str) -> String {
-    paint("36", s)
-}
-pub fn bold(s: &str) -> String {
-    paint("1", s)
-}
-pub fn dim(s: &str) -> String {
-    paint("2", s)
 }
 
 // ---------------------------------------------------------------- tests
@@ -424,21 +365,6 @@ mod tests {
         // 2024-02-29 12:34:56 UTC (leap day)
         assert_eq!(timestamp_compact_at(1_709_210_096), "20240229-123456");
         assert_eq!(timestamp_human_at(1_709_210_096), "2024-02-29 12:34 UTC");
-    }
-
-    #[test]
-    fn state_paths_from_home() {
-        let h = Path::new("/h");
-        assert_eq!(config_path(h), PathBuf::from("/h/.config/dots/config.toml"));
-        assert_eq!(
-            state_path(h),
-            PathBuf::from("/h/.local/state/dots/state.toml")
-        );
-        assert_eq!(
-            backups_dir(h),
-            PathBuf::from("/h/.local/state/dots/backups")
-        );
-        assert_eq!(default_repo(h), PathBuf::from("/h/.files"));
     }
 
     #[test]

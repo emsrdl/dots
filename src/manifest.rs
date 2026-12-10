@@ -408,12 +408,12 @@ impl Manifest {
     }
 
     fn ignore_set(&self) -> Result<Ignore> {
-        let pats: Vec<String> = BUILTIN_IGNORE
-            .iter()
-            .map(|s| s.to_string())
-            .chain(self.ignore.iter().cloned())
-            .collect();
-        Ignore::new(&pats)
+        Ignore::new(
+            BUILTIN_IGNORE
+                .iter()
+                .copied()
+                .chain(self.ignore.iter().map(String::as_str)),
+        )
     }
 
     pub fn ignore(&self) -> Ignore {
@@ -485,9 +485,10 @@ pub struct Ignore {
 }
 
 impl Ignore {
-    pub fn new(patterns: &[String]) -> Result<Ignore> {
+    pub fn new<S: AsRef<str>>(patterns: impl IntoIterator<Item = S>) -> Result<Ignore> {
         let mut b = GlobSetBuilder::new();
         for pat in patterns {
+            let pat = pat.as_ref();
             let g = GlobBuilder::new(pat.trim_end_matches('/'))
                 .literal_separator(true)
                 .build()

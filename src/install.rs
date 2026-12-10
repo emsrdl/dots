@@ -255,6 +255,20 @@ fn tail(output: &str) -> String {
     ui::indent(&lines[start..].join("\n"))
 }
 
+/// Casks install on macOS only.
+fn casks<'p>(plan: &'p Plan, env: &Env) -> &'p [String] {
+    if env.os == Os::Mac { &plan.cask } else { &[] }
+}
+
+/// `26 packages, 19 casks`.
+fn brew_summary(brew: &[String], casks: &[String]) -> String {
+    format!(
+        "{}, {}",
+        ui::count(brew.len(), "package", "packages"),
+        ui::count(casks.len(), "cask", "casks")
+    )
+}
+
 /// `brew      ` — tool names line up in a column.
 fn label(tool: &str) -> String {
     format!("{tool:<8}")
@@ -289,7 +303,7 @@ impl Exec<'_> {
             Ok((0, _)) => Ok(Ok(())),
             Ok((c, output)) => Ok(Err(format!(
                 "{}{}",
-                util::dim(&format!("  {} (exit {c})\n", s.display())),
+                ui::dim(&format!("  {} (exit {c})\n", s.display())),
                 tail(&output)
             ))),
             Err(e) => Ok(Err(format!("  {e:#}\n"))),
@@ -338,7 +352,7 @@ impl Exec<'_> {
 fn timing(t: Instant) -> String {
     match ui::elapsed(t.elapsed()) {
         e if e.is_empty() => e,
-        e => format!("  {}", util::dim(&e)),
+        e => format!("  {}", ui::dim(&e)),
     }
 }
 
@@ -352,20 +366,12 @@ fn script_name(script: &Path, repo: &Path) -> String {
 
 /// What `run` would do, one line per tool (`-v`: package names too).
 fn preview(plan: &Plan, env: &Env, repo: &Path, out: &mut dyn Write) -> Result<()> {
-    let casks: &[String] = if env.os == Os::Mac { &plan.cask } else { &[] };
+    let casks = casks(plan, env);
     let mut rows: Vec<(String, String, Vec<String>)> = Vec::new();
     if !plan.brew.is_empty() || !casks.is_empty() {
         let mut names = plan.brew.clone();
         names.extend(casks.iter().map(|c| format!("cask:{c}")));
-        rows.push((
-            "brew".into(),
-            format!(
-                "{}, {}",
-                ui::count(plan.brew.len(), "package", "packages"),
-                ui::count(casks.len(), "cask", "casks")
-            ),
-            names,
-        ));
+        rows.push(("brew".into(), brew_summary(&plan.brew, casks), names));
     }
     for (tool, pkgs) in [
         ("pacman", &plan.pacman),
@@ -386,7 +392,7 @@ fn preview(plan: &Plan, env: &Env, repo: &Path, out: &mut dyn Write) -> Result<(
             writeln!(
                 out,
                 "  {}",
-                util::dim(&format!("        {}", names.join(" ")))
+                ui::dim(&format!("        {}", names.join(" ")))
             )?;
         }
     }
@@ -396,7 +402,7 @@ fn preview(plan: &Plan, env: &Env, repo: &Path, out: &mut dyn Write) -> Result<(
             "  {}{} {}",
             label("setup"),
             script_name(s, repo),
-            util::dim("(check → apply → check)")
+            ui::dim("(check → apply → check)")
         )?;
     }
     Ok(())
@@ -428,28 +434,20 @@ pub fn run(
         failed: Vec::new(),
     };
 
-    let casks: &[String] = if env.os == Os::Mac {
-        &plan.cask
-    } else {
-        if !plan.cask.is_empty() {
-            x.line(&util::dim(&format!(
-                "  skipped {} (macOS only)",
-                ui::count(plan.cask.len(), "cask", "casks")
-            )))?;
-        }
-        &[]
-    };
+    let casks = casks(plan, env);
+    if casks.len() < plan.cask.len() {
+        x.line(&ui::dim(&format!(
+            "  skipped {} (macOS only)",
+            ui::count(plan.cask.len(), "cask", "casks")
+        )))?;
+    }
     if !plan.brew.is_empty() || !casks.is_empty() {
         match (env.find)("brew") {
             Some(brew) => {
                 let t = Instant::now();
                 let mut s = Step::new(brew, &["bundle", "--file=-"]);
                 s.stdin = Some(brewfile(&plan.brew, casks));
-                let what = format!(
-                    "{}, {}",
-                    ui::count(plan.brew.len(), "package", "packages"),
-                    ui::count(casks.len(), "cask", "casks")
-                );
+                let what = brew_summary(&plan.brew, casks);
                 match x.step(&s)? {
                     Ok(()) => {
                         x.line(&ui::done(&format!("{}{what}{}", label("brew"), timing(t))))?

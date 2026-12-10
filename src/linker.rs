@@ -17,7 +17,7 @@ use crate::state::{self, State};
 use crate::ui::{self, Mark};
 use crate::util;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum OnConflict {
     #[default]
     Prompt,
@@ -62,7 +62,6 @@ pub struct Plan {
     /// State entries that are no longer owned links: drop from state, never touch.
     pub forget: Vec<PathBuf>,
     pub errors: Vec<String>,
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -435,7 +434,7 @@ impl<'a> Linker<'a> {
                 continue;
             }
             let of = if n > 1 {
-                util::dim(&format!(" ({}/{n})", i + 1))
+                ui::dim(&format!(" ({}/{n})", i + 1))
             } else {
                 String::new()
             };
@@ -451,7 +450,7 @@ impl<'a> Linker<'a> {
                     "{} ",
                     ui::ask(&format!(
                         "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
-                        util::dim("(uppercase = all)")
+                        ui::dim("(uppercase = all)")
                     ))
                 )?;
                 io.err.flush()?;
@@ -517,7 +516,7 @@ impl<'a> Linker<'a> {
                         symlink_atomic(&it.src, &target)?;
                         changes.push((
                             Mark::Adopted,
-                            format!("{show} {}", util::dim("(yours, now in the repo)")),
+                            format!("{show} {}", ui::dim("(yours, now in the repo)")),
                         ));
                     }
                     Choice::Restore => {
@@ -527,7 +526,7 @@ impl<'a> Linker<'a> {
                             Mark::Restored,
                             format!(
                                 "{show} {}",
-                                util::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
+                                ui::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
                             ),
                         ));
                     }
@@ -555,20 +554,31 @@ impl<'a> Linker<'a> {
         Ok(())
     }
 
-    /// What applying `plan` would change (dry run, `status -v`).
-    pub fn pending(&self, plan: &Plan) -> Vec<(Mark, String)> {
-        let mut v = Vec::new();
+    /// What applying `plan` would do, without the conflict decisions (dry
+    /// run, `status -v`); `link` fills in what it actually did.
+    pub fn preview(&self, plan: &Plan) -> LinkResult {
+        let counts = plan.counts();
+        let mut res = LinkResult {
+            counts,
+            total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
+            ..LinkResult::default()
+        };
         for it in &plan.items {
             let mark = match it.action {
-                Action::Ok | Action::Conflict => continue,
+                Action::Ok => {
+                    res.unchanged.push(tilde(&it.rel));
+                    continue;
+                }
+                Action::Conflict => continue,
                 Action::Create => Mark::New,
                 Action::Normalize => Mark::Relinked,
                 Action::Heal => Mark::Healed,
             };
-            v.push((mark, tilde(&it.rel)));
+            res.changes.push((mark, tilde(&it.rel)));
         }
-        v.extend(plan.unlinks.iter().map(|r| (Mark::Removed, tilde(r))));
-        v
+        res.changes
+            .extend(plan.unlinks.iter().map(|r| (Mark::Removed, tilde(r))));
+        res
     }
 
     /// `nothing changed, 2 problems:` + one line per hard error (V2).
@@ -589,26 +599,11 @@ impl<'a> Linker<'a> {
     pub fn link(&self, opts: LinkOpts, io: &mut Io) -> Result<LinkResult> {
         let mut state = State::load(self.home)?;
         let plan = self.plan(&state)?;
-        let counts = plan.counts();
-        for w in &plan.warnings {
-            eprintln!("{}", ui::warn(w));
-        }
         if !plan.errors.is_empty() {
             bail!(Self::problems(&plan));
         }
-        let mut res = LinkResult {
-            counts,
-            total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
-            unchanged: plan
-                .items
-                .iter()
-                .filter(|i| i.action == Action::Ok)
-                .map(|i| tilde(&i.rel))
-                .collect(),
-            ..LinkResult::default()
-        };
+        let mut res = self.preview(&plan);
         if opts.dry {
-            res.changes = self.pending(&plan);
             for it in plan.items.iter().filter(|i| i.action == Action::Conflict) {
                 res.conflicts.push(format!(
                     "{}\n{}",
@@ -618,10 +613,11 @@ impl<'a> Linker<'a> {
             }
             return Ok(res);
         }
+        res.changes.clear();
         let choices = self.decide(&plan, opts.on_conflict, io)?;
         let before = state.clone();
         let applied = self.apply(&plan, &choices, &mut state, &mut res.changes);
-        if state != before || !util::state_path(self.home).exists() {
+        if state != before || !state::path(self.home).exists() {
             state.save(self.home)?;
         }
         applied?;
@@ -696,7 +692,7 @@ impl<'a> Linker<'a> {
         if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
             bail!("{} is inside the repo; refusing", abs.display());
         }
-        if abs.starts_with(util::state_dir(self.home)) {
+        if abs.starts_with(state::dir(self.home)) {
             bail!("{} is dots' own state; refusing", abs.display());
         }
         let md = fs::symlink_metadata(&abs).with_context(|| format!("{}", abs.display()))?;
@@ -749,9 +745,9 @@ impl<'a> Linker<'a> {
                 writeln!(
                     io.out,
                     "  {} {} {}",
-                    util::dim("kept out:"),
+                    ui::dim("kept out:"),
                     tilde(r),
-                    util::dim("(machine-local)")
+                    ui::dim("(machine-local)")
                 )?;
             }
             files.retain(|r| !local(r));
@@ -855,38 +851,21 @@ fn walk(root: &Path, rel: &Path, ig: &Ignore, out: &mut Vec<PathBuf>) -> Result<
     Ok(())
 }
 
-/// Create `target -> src` via a temp symlink in the target dir + `rename`.
+/// `target -> src`, atomically (V4/V5).
 fn symlink_atomic(src: &Path, target: &Path) -> Result<()> {
-    let dir = target
-        .parent()
-        .with_context(|| format!("{} has no parent", target.display()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(src, &tmp)
-        .with_context(|| format!("creating symlink {}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("replacing {}", target.display()));
-    }
-    Ok(())
+    util::replace_atomic(target, |tmp| {
+        std::os::unix::fs::symlink(src, tmp)
+            .with_context(|| format!("creating symlink {}", tmp.display()))
+    })
 }
 
-/// Replace `target` with a regular copy of `src` (bytes + mode) via temp file + `rename`.
+/// `target` becomes a regular copy of `src` (bytes + mode), atomically (V18).
 fn copy_atomic(src: &Path, target: &Path) -> Result<()> {
-    let dir = target
-        .parent()
-        .with_context(|| format!("{} has no parent", target.display()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
-    let res = fs::copy(src, &tmp)
-        .map(|_| ())
-        .and_then(|_| fs::rename(&tmp, target));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.with_context(|| format!("copying {} -> {}", src.display(), target.display()))
+    util::replace_atomic(target, |tmp| {
+        fs::copy(src, tmp)
+            .map(drop)
+            .with_context(|| format!("copying {} -> {}", src.display(), target.display()))
+    })
 }
 
 /// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
@@ -919,14 +898,12 @@ const MAX_SIZE: u64 = 1024 * 1024;
 const MACHINE_LOCAL: &[&str] = &["local.*", "?*.local"];
 
 fn machine_local() -> Result<impl Fn(&Path) -> bool> {
-    let pats: Vec<String> = MACHINE_LOCAL.iter().map(|s| s.to_string()).collect();
-    let ig = Ignore::new(&pats)?;
+    let ig = Ignore::new(MACHINE_LOCAL)?;
     Ok(move |rel: &Path| rel.file_name().is_some_and(|n| ig.is_ignored(Path::new(n))))
 }
 
 fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
-    let pats: Vec<String> = SUSPICIOUS.iter().map(|s| s.to_string()).collect();
-    let ig = Ignore::new(&pats)?;
+    let ig = Ignore::new(SUSPICIOUS)?;
     let mut out = Vec::new();
     for rel in files {
         if ig.is_ignored(rel) {
@@ -961,13 +938,13 @@ pub fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str)
     diff.lines()
         .map(|l| {
             let colored = if l.starts_with("+++") || l.starts_with("---") {
-                util::bold(l)
+                ui::bold(l)
             } else if l.starts_with('+') {
-                util::green(l)
+                ui::green(l)
             } else if l.starts_with('-') {
-                util::red(l)
+                ui::red(l)
             } else if l.starts_with("@@") {
-                util::cyan(l)
+                ui::cyan(l)
             } else {
                 l.to_string()
             };
@@ -1231,7 +1208,9 @@ mod tests {
         assert!(t.home.join(".a").is_symlink());
         // restore: backup holds home content, target links to repo content
         assert_eq!(fs::read_to_string(t.home.join(".r")).unwrap(), "repo\n");
-        let backups: Vec<_> = fs::read_dir(util::backups_dir(&t.home)).unwrap().collect();
+        let backups: Vec<_> = fs::read_dir(state::dir(&t.home).join("backups"))
+            .unwrap()
+            .collect();
         assert_eq!(backups.len(), 1);
         let b = backups[0].as_ref().unwrap().path().join(".r");
         assert_eq!(fs::read_to_string(b).unwrap(), "home\n");

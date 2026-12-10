@@ -7,7 +7,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::util::{self, read_optional, write_atomic};
+use crate::util::{read_optional, write_atomic};
+
+/// Tool-managed, machine-local; never inside the synced repo.
+pub fn dir(home: &Path) -> PathBuf {
+    home.join(".local/state/dots")
+}
+
+pub fn path(home: &Path) -> PathBuf {
+    dir(home).join("state.toml")
+}
+
+fn backups_dir(home: &Path) -> PathBuf {
+    dir(home).join("backups")
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,7 +32,7 @@ pub struct State {
 
 impl State {
     pub fn load(home: &Path) -> Result<State> {
-        let path = util::state_path(home);
+        let path = path(home);
         match read_optional(&path)? {
             None => Ok(State::default()),
             Some(src) => {
@@ -29,14 +42,14 @@ impl State {
     }
 
     pub fn save(&self, home: &Path) -> Result<()> {
-        write_atomic(&util::state_path(home), toml::to_string(self)?.as_bytes())
+        write_atomic(&path(home), toml::to_string(self)?.as_bytes())
     }
 }
 
 /// Copy `src` to `backups/<ts>/<rel>` before it is replaced (V5 `[r]estore`).
 /// Returns the backup path.
 pub fn backup(home: &Path, ts: &str, rel: &Path, src: &Path) -> Result<PathBuf> {
-    let dest = util::backups_dir(home).join(ts).join(rel);
+    let dest = backups_dir(home).join(ts).join(rel);
     if let Some(p) = dest.parent() {
         fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))?;
     }

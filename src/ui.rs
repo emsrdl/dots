@@ -1,10 +1,10 @@
 //! Terminal output (I.output): one line per result, details only on change, `-v` for everything.
 
+use std::env;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-
-use crate::util::{bold, cyan, dim, green, red, yellow};
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
@@ -108,6 +108,48 @@ pub fn indent(block: &str) -> String {
         .lines()
         .map(|l| format!("  {l}\n"))
         .collect::<String>()
+}
+
+// ---------------------------------------------------------------- TTY / ANSI
+
+pub fn stdin_is_tty() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+pub fn stdout_is_tty() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+/// Color only on a TTY and when `NO_COLOR` is unset (https://no-color.org).
+pub fn color_enabled() -> bool {
+    stdout_is_tty() && env::var_os("NO_COLOR").is_none()
+}
+
+fn paint(code: &str, s: &str) -> String {
+    if color_enabled() {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn red(s: &str) -> String {
+    paint("31", s)
+}
+pub fn green(s: &str) -> String {
+    paint("32", s)
+}
+pub fn yellow(s: &str) -> String {
+    paint("33", s)
+}
+pub fn cyan(s: &str) -> String {
+    paint("36", s)
+}
+pub fn bold(s: &str) -> String {
+    paint("1", s)
+}
+pub fn dim(s: &str) -> String {
+    paint("2", s)
 }
 
 #[cfg(test)]

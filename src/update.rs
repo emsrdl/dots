@@ -4,11 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 
-use crate::{ui, util};
+use crate::{state, ui, util};
 
 const REPO: &str = "https://github.com/emsrdl/dots";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -296,8 +295,8 @@ pub fn hint(home: &Path) -> Option<String> {
     if std::env::var_os("DOTS_NO_UPDATE_CHECK").is_some() {
         return None;
     }
-    let cache = util::state_dir(home).join("update-check");
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let cache = state::dir(home).join("update-check");
+    let now = util::now_secs();
     let read = || fs::read_to_string(&cache).unwrap_or_default();
     let latest = fresh(&read(), now)
         .or_else(|| refresh(&cache, now, || latest(Some(3)).ok()))
