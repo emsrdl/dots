@@ -96,16 +96,20 @@ fn parse_shortstat(s: &str) -> Stat {
     st
 }
 
-/// Unified diff of two files via `git diff --no-index` (the user's external
-/// diff and textconv ignored): the hunks, or `None` for binary or non-UTF-8 files.
+/// Unified diff of two files via `git diff --no-index`, independent of the
+/// user's git config (plain Myers, 3 lines of context, no function names in
+/// hunk headers): the hunks, or `None` for binary or non-UTF-8 files.
 pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
     let out = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args([
             "diff",
             "--no-index",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
+            "--no-indent-heuristic",
             "--",
         ])
         .arg(a)
@@ -128,7 +132,11 @@ pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
     Ok(Some(
         text.lines()
             .skip_while(|l| !l.starts_with("@@"))
-            .map(|l| format!("{l}\n"))
+            .map(|l| match l.strip_prefix("@@").and_then(|r| r.find("@@")) {
+                // `@@ -1,2 +1,2 @@ fn main() {` → `@@ -1,2 +1,2 @@`
+                Some(end) => format!("{}\n", &l[..end + 4]),
+                None => format!("{l}\n"),
+            })
             .collect(),
     ))
 }
@@ -521,6 +529,16 @@ mod tests {
             d.starts_with("@@") && d.contains("-two\n") && d.contains("+three\n"),
             "{d}"
         );
+        // no function name after the hunk range
+        let body: String = (1..=12).map(|i| format!("  line{i}\n")).collect();
+        std::fs::write(&a, format!("fn f() {{\n{body}}}\n")).unwrap();
+        std::fs::write(
+            &b,
+            format!("fn f() {{\n{}}}\n", body.replace("line9", "LINE9")),
+        )
+        .unwrap();
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(d.lines().next().unwrap().ends_with(" @@"), "{d}");
         assert_eq!(diff_files(&a, &c).unwrap(), None);
     }
 
