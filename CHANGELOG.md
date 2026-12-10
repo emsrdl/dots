@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/emsrdl/dots/compare/v0.3.0...v0.4.0) (2026-12-10)
+
+
+### Features
+
+* dots check and warnings for unused or missing modules ([#19](https://github.com/emsrdl/dots/issues/19)) ([0702716](https://github.com/emsrdl/dots/commit/0702716af796352d3b09a6510dff4661b3d4d02b))
+
 ## [0.3.0](https://github.com/emsrdl/dots/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 
