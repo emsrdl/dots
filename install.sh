@@ -54,7 +54,8 @@ main() {
 	name=dots-$version-$arch-$os
 
 	tmp=$(mktemp -d)
-	trap 'rm -rf "$tmp"' EXIT
+	staged=
+	trap 'rm -rf "$tmp" ${staged:+"$staged"}' EXIT
 	get() { curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/$1" "$repo/releases/download/$version/$1"; }
 	get "$name.tar.gz" || fail "download of $name.tar.gz failed (does $version exist?)"
 	get SHA256SUMS || fail "download of SHA256SUMS failed"
@@ -65,10 +66,13 @@ main() {
 
 	tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 	mkdir -p "$dir"
-	# Copy next to the target, then rename: atomic, even over a running dots.
-	cp "$tmp/$name/dots" "$dir/.dots.new"
-	chmod 755 "$dir/.dots.new"
-	mv -f "$dir/.dots.new" "$dir/dots"
+	# Stage a unique file next to the target, then rename: atomic, even over a
+	# running dots, and safe against concurrent installs.
+	staged=$(mktemp "$dir/.dots.XXXXXX")
+	cp "$tmp/$name/dots" "$staged"
+	chmod 755 "$staged"
+	mv -f "$staged" "$dir/dots"
+	staged=
 	say "✓ Installed dots ${version#v} to $dir/dots"
 
 	case ":$PATH:" in
@@ -76,6 +80,8 @@ main() {
 	*) say "! $dir is not on your PATH; add it to your shell config" ;;
 	esac
 
+	rm -rf "$tmp"
+	trap - EXIT
 	if [ $# -gt 0 ]; then
 		# stdin is this script when piped into sh: give dots the terminal back.
 		if [ ! -t 0 ] && (: </dev/tty) 2>/dev/null; then

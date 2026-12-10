@@ -45,11 +45,12 @@ enum Method {
 }
 
 impl Method {
-    fn of(exe: &Path) -> Method {
+    /// `cargo_bin`: `$CARGO_HOME/bin` (default `~/.cargo/bin`).
+    fn of(exe: &Path, cargo_bin: Option<&Path>) -> Method {
         let s = exe.to_string_lossy();
         if s.contains("/Cellar/") || s.contains("/homebrew/") || s.contains("/linuxbrew/") {
             Method::Brew
-        } else if s.contains("/.cargo/bin/") {
+        } else if s.contains("/.cargo/bin/") || cargo_bin.is_some_and(|b| exe.starts_with(b)) {
             Method::Cargo
         } else {
             Method::Binary
@@ -68,6 +69,18 @@ impl Method {
 fn current_exe() -> Result<PathBuf> {
     let exe = std::env::current_exe().context("locating the dots binary")?;
     Ok(exe.canonicalize().unwrap_or(exe))
+}
+
+/// This binary and how it was installed.
+fn installed() -> Result<(PathBuf, Method)> {
+    let exe = current_exe()?;
+    let cargo_bin = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| util::home().ok().map(|h| h.join(".cargo")))
+        .map(|c| c.join("bin"))
+        .map(|b| b.canonicalize().unwrap_or(b));
+    let method = Method::of(&exe, cargo_bin.as_deref());
+    Ok((exe, method))
 }
 
 fn curl(args: &[&str]) -> Result<String> {
@@ -176,8 +189,7 @@ fn install_archive(
 
 /// `dots self-update`.
 pub fn self_update() -> Result<()> {
-    let exe = current_exe()?;
-    let method = Method::of(&exe);
+    let (exe, method) = installed()?;
     if method != Method::Binary {
         eprintln!(
             "{}",
@@ -228,18 +240,52 @@ pub fn self_update() -> Result<()> {
     Ok(())
 }
 
+fn field<'a>(cache: &'a str, key: &str) -> Option<&'a str> {
+    cache
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .map(str::trim)
+}
+
 /// Cached `latest` if the cache (`checked=<unix secs>`, `latest=<version>`)
 /// is younger than a day.
 fn fresh(cache: &str, now: u64) -> Option<String> {
-    let field = |k: &str| {
-        cache
-            .lines()
-            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
-            .map(str::trim)
-    };
-    let checked: u64 = field("checked")?.parse().ok()?;
+    let checked: u64 = field(cache, "checked")?.parse().ok()?;
     (now.saturating_sub(checked) < CHECK_EVERY_SECS)
-        .then(|| field("latest").unwrap_or("").to_string())
+        .then(|| field(cache, "latest").unwrap_or("").to_string())
+}
+
+/// Asks GitHub, at most one process at a time: `<cache>.lock` serialises
+/// refreshes, freshness is re-checked under it, and the check is stamped
+/// before the request. `None` if another process holds the lock.
+fn refresh(cache: &Path, now: u64, fetch: impl FnOnce() -> Option<String>) -> Option<String> {
+    let lock = cache.with_extension("lock");
+    fs::create_dir_all(cache.parent()?).ok()?;
+    // A lock older than a minute was left by a killed process.
+    let stale = fs::metadata(&lock)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 60));
+    if stale {
+        let _ = fs::remove_file(&lock);
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock)
+        .ok()?;
+    let old = fs::read_to_string(cache).unwrap_or_default();
+    let latest = fresh(&old, now).unwrap_or_else(|| {
+        let stamp = |v: &str| {
+            let _ = util::write_atomic(cache, format!("checked={now}\nlatest={v}\n").as_bytes());
+        };
+        let prev = field(&old, "latest").unwrap_or_default().to_string();
+        stamp(&prev);
+        let v = fetch().unwrap_or(prev);
+        stamp(&v);
+        v
+    });
+    let _ = fs::remove_file(&lock);
+    Some(latest)
 }
 
 /// Update hint for `dots status`, e.g. `0.3.0 available · dots self-update`.
@@ -252,15 +298,11 @@ pub fn hint(home: &Path) -> Option<String> {
     }
     let cache = util::state_dir(home).join("update-check");
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let latest = match fs::read_to_string(&cache).ok().and_then(|c| fresh(&c, now)) {
-        Some(v) => v,
-        None => {
-            let v = latest(Some(3)).unwrap_or_default();
-            let _ = util::write_atomic(&cache, format!("checked={now}\nlatest={v}\n").as_bytes());
-            v
-        }
-    };
-    let method = Method::of(&current_exe().ok()?);
+    let read = || fs::read_to_string(&cache).unwrap_or_default();
+    let latest = fresh(&read(), now)
+        .or_else(|| refresh(&cache, now, || latest(Some(3)).ok()))
+        .unwrap_or_else(|| field(&read(), "latest").unwrap_or_default().to_string());
+    let (_, method) = installed().ok()?;
     newer(&latest, VERSION).then(|| format!("{latest} available · {}", method.upgrade()))
 }
 
@@ -288,7 +330,12 @@ mod tests {
 
     #[test]
     fn install_method_from_path() {
-        let m = |p: &str| Method::of(Path::new(p));
+        let m = |p: &str| {
+            Method::of(
+                Path::new(p),
+                Some(Path::new("/home/u/.local/share/cargo/bin")),
+            )
+        };
         assert_eq!(m("/opt/homebrew/Cellar/dots/0.2.0/bin/dots"), Method::Brew);
         assert_eq!(m("/usr/local/Cellar/dots/0.2.0/bin/dots"), Method::Brew);
         assert_eq!(
@@ -296,6 +343,7 @@ mod tests {
             Method::Brew
         );
         assert_eq!(m("/home/u/.cargo/bin/dots"), Method::Cargo);
+        assert_eq!(m("/home/u/.local/share/cargo/bin/dots"), Method::Cargo);
         assert_eq!(m("/home/u/.local/bin/dots"), Method::Binary);
     }
 
@@ -306,6 +354,44 @@ mod tests {
         assert_eq!(fresh(c, 1000 + CHECK_EVERY_SECS), None);
         assert_eq!(fresh("checked=1000\nlatest=\n", 1001).as_deref(), Some(""));
         assert_eq!(fresh("garbage", 1001), None);
+    }
+
+    #[test]
+    fn v21_one_refresh_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("update-check");
+        fs::write(&cache, "checked=1\nlatest=0.1.0\n").unwrap();
+
+        // another process holds the lock: no request, cache untouched
+        fs::write(cache.with_extension("lock"), "").unwrap();
+        assert_eq!(refresh(&cache, 1_000_000, || panic!("fetched")), None);
+        assert_eq!(
+            fs::read_to_string(&cache).unwrap(),
+            "checked=1\nlatest=0.1.0\n"
+        );
+        fs::remove_file(cache.with_extension("lock")).unwrap();
+
+        // stamped before the request, result stored, lock released
+        let v = refresh(&cache, 1_000_000, || {
+            assert!(
+                fs::read_to_string(&cache)
+                    .unwrap()
+                    .starts_with("checked=1000000")
+            );
+            Some("0.3.0".into())
+        });
+        assert_eq!(v.as_deref(), Some("0.3.0"));
+        assert!(!cache.with_extension("lock").exists());
+        // fresh now: a second refresh does not ask again
+        assert_eq!(
+            refresh(&cache, 1_000_001, || panic!("fetched twice")).as_deref(),
+            Some("0.3.0")
+        );
+        // offline keeps the previous answer
+        assert_eq!(
+            refresh(&cache, 9_000_000, || None).as_deref(),
+            Some("0.3.0")
+        );
     }
 
     #[test]
