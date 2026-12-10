@@ -504,10 +504,7 @@ pub fn cmd_init(
         let q = if profiles.is_empty() {
             "Profiles for this machine ›".to_string()
         } else {
-            format!(
-                "Profiles {} · add more? (Enter to keep) ›",
-                profiles.join(", ")
-            )
+            format!("Profiles: {} · add more? ›", profiles.join(", "))
         };
         print!("{} ", ui::ask(&q));
         io::stdout().flush()?;
