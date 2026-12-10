@@ -97,7 +97,7 @@ fn parse_shortstat(s: &str) -> Stat {
 }
 
 /// Unified diff of two files via `git diff --no-index` (the user's external
-/// diff and textconv ignored): the hunks, or `None` for binary files.
+/// diff and textconv ignored): the hunks, or `None` for binary or non-UTF-8 files.
 pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
     let out = Command::new("git")
         .args([
@@ -119,7 +119,9 @@ pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    let text = String::from_utf8_lossy(&out.stdout);
+    let Ok(text) = String::from_utf8(out.stdout) else {
+        return Ok(None);
+    };
     if text.lines().any(|l| l.starts_with("Binary files")) {
         return Ok(None);
     }
@@ -506,6 +508,14 @@ mod tests {
         std::fs::write(&a, "one\ntwo\n").unwrap();
         std::fs::write(&b, "one\nthree\n").unwrap();
         std::fs::write(&c, b"a\0b").unwrap();
+        let (x, y) = (tmp.path().join("x"), tmp.path().join("y"));
+        std::fs::write(&x, b"\xff\n").unwrap();
+        std::fs::write(&y, b"\xfe\n").unwrap();
+        assert_eq!(
+            diff_files(&x, &y).unwrap(),
+            None,
+            "non-UTF-8 counts as binary"
+        );
         let d = diff_files(&a, &b).unwrap().unwrap();
         assert!(
             d.starts_with("@@") && d.contains("-two\n") && d.contains("+three\n"),

@@ -255,16 +255,23 @@ fn fresh(cache: &str, now: u64) -> Option<String> {
 }
 
 /// Asks GitHub and caches the answer. The check is stamped before the
-/// request, so later runs that day reuse it; offline keeps the previous answer.
+/// request, so later runs that day reuse it; if the stamp cannot be written
+/// nothing is asked. A failed request (offline) writes nothing, so it never
+/// overwrites an answer a parallel run just stored.
 fn refresh(cache: &Path, old: &str, now: u64, fetch: impl FnOnce() -> Option<String>) -> String {
-    let stamp = |v: &str| {
-        let _ = util::write_atomic(cache, format!("checked={now}\nlatest={v}\n").as_bytes());
-    };
+    let stamp =
+        |v: &str| util::write_atomic(cache, format!("checked={now}\nlatest={v}\n").as_bytes());
     let prev = field(old, "latest").unwrap_or_default().to_string();
-    stamp(&prev);
-    let v = fetch().unwrap_or(prev);
-    stamp(&v);
-    v
+    if stamp(&prev).is_err() {
+        return prev;
+    }
+    match fetch() {
+        Some(v) => {
+            let _ = stamp(&v);
+            v
+        }
+        None => prev,
+    }
 }
 
 /// Update hint for `dots status`, e.g. `0.3.0 available · dots self-update`.
@@ -355,6 +362,22 @@ mod tests {
             refresh(&cache, &now, 9_000_000, || None),
             "0.3.0",
             "offline keeps it"
+        );
+
+        // a parallel run stores a newer answer during our failed request: kept
+        let v = refresh(&cache, &now, 9_000_000, || {
+            fs::write(&cache, "checked=9000000\nlatest=0.4.0\n").unwrap();
+            None
+        });
+        assert_eq!(v, "0.3.0");
+        assert!(fs::read_to_string(&cache).unwrap().contains("latest=0.4.0"));
+
+        // unwritable cache: no request at all
+        let blocked = tmp.path().join("file").join("update-check");
+        fs::write(tmp.path().join("file"), "").unwrap();
+        assert_eq!(
+            refresh(&blocked, &now, 9_000_000, || panic!("asked")),
+            "0.3.0"
         );
     }
 
