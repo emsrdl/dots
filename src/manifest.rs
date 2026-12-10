@@ -445,14 +445,8 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
                     ..Profile::default()
                 },
             );
-            let gap = match src {
-                "" => "",
-                s if s.ends_with("\n\n") => "",
-                s if s.ends_with('\n') => "\n",
-                _ => "\n\n",
-            };
             let block = format!("[profiles.{module}]\nmodules = [\"{module}\"]\n");
-            (Some(format!("{src}{gap}{block}")), module)
+            (Some(insert_profile(src, &block)), module)
         }
     };
     match out {
@@ -463,20 +457,62 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
     }
 }
 
+/// `["profiles", "mac"]` for a table header line like `[profiles.mac] # note`.
+fn table_key(line: &str) -> Option<Vec<&str>> {
+    let t = line.split('#').next()?.trim();
+    let inner = t.strip_prefix('[')?.strip_suffix(']')?;
+    Some(
+        inner
+            .split('.')
+            .map(|k| k.trim().trim_matches('"'))
+            .collect(),
+    )
+}
+
+/// `src` with a new profile `block` after the last profile table (where the
+/// other profiles are), or at the end. Comments right above the next table
+/// belong to that table, so the block goes before them.
+fn insert_profile(src: &str, block: &str) -> String {
+    let mut at = 0;
+    let mut in_profiles = false;
+    let mut after_profiles = None;
+    // Start of the comment lines directly above the current line.
+    let mut comments: Option<usize> = None;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(key) = table_key(line) {
+            if key.first() == Some(&"profiles") {
+                in_profiles = true;
+            } else if in_profiles {
+                after_profiles = Some(comments.unwrap_or(at));
+                in_profiles = false;
+            }
+        }
+        if t.starts_with('#') {
+            comments.get_or_insert(at);
+        } else if !t.is_empty() {
+            comments = None;
+        }
+        at += line.len();
+    }
+    match after_profiles.filter(|_| !in_profiles) {
+        Some(at) => format!("{}{block}\n{}", &src[..at], &src[at..]),
+        None => {
+            let gap = match src {
+                "" => "",
+                s if s.ends_with("\n\n") => "",
+                s if s.ends_with('\n') => "\n",
+                _ => "\n\n",
+            };
+            format!("{src}{gap}{block}")
+        }
+    }
+}
+
 /// `src` with `module` appended to the `modules` list of `[profiles.<p>]`
 /// (the key is added if missing). `None` if the profile is not a plain table.
 fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
-    let is_header = |line: &str| {
-        let t = line.split('#').next().unwrap_or("").trim();
-        let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
-            return false;
-        };
-        let key: Vec<&str> = inner
-            .split('.')
-            .map(|k| k.trim().trim_matches('"'))
-            .collect();
-        key == ["profiles", p]
-    };
+    let is_header = |line: &str| table_key(line).is_some_and(|k| k == ["profiles", p]);
     let mut at = 0;
     let mut lines = src.split_inclusive('\n');
     let header_end = loop {
@@ -488,11 +524,15 @@ fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
     };
     // The profile's body runs to the next table header.
     let mut body_end = header_end;
+    let mut last_entry_end = header_end;
     let mut key = None;
     for line in lines {
         let t = line.trim_start();
         if t.starts_with('[') {
             break;
+        }
+        if !t.trim().is_empty() && !t.starts_with('#') {
+            last_entry_end = body_end + line.len();
         }
         if key.is_none()
             && t.strip_prefix("modules")
@@ -504,11 +544,10 @@ fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
     }
     let item = format!("\"{module}\"");
     let Some(key) = key else {
-        return Some(format!(
-            "{}modules = [{item}]\n{}",
-            &src[..header_end],
-            &src[header_end..]
-        ));
+        // A new key after the profile's last entry.
+        let (head, tail) = src.split_at(last_entry_end);
+        let nl = if head.ends_with('\n') { "" } else { "\n" };
+        return Some(format!("{head}{nl}modules = [{item}]\n{tail}"));
     };
     // Module names cannot contain `]`, so the first one closes the list.
     let close = key + src[key..body_end].find(']')?;
@@ -882,7 +921,7 @@ pacman = ["ghostty"]
             ),
             (
                 "[ profiles.\"p\" ] # work\nwhen = \"always\"\n",
-                "[ profiles.\"p\" ] # work\nmodules = [\"x\"]\nwhen = \"always\"\n",
+                "[ profiles.\"p\" ] # work\nwhen = \"always\"\nmodules = [\"x\"]\n",
             ),
             (
                 "[profiles.p]\nmodules = [\"a\"]\n\n[profiles.q]\nmodules = [\"b\"]\n",
@@ -893,6 +932,22 @@ pacman = ["ghostty"]
             let out = add(src).unwrap();
             assert!(out.ends_with(want) || out == want, "{src:?} ->\n{out}");
         }
+        // ... and before the comment that introduces the next table
+        let src = "[profiles.a]\nmodules = [\"a\"]\n\n# --- MODULES ---\n\n[modules.a]\n";
+        let out = add_module_to(src, "w", None).unwrap();
+        assert!(
+            out.contains("[profiles.w]\nmodules = [\"w\"]\n\n# --- MODULES ---\n\n[modules.a]"),
+            "{out}"
+        );
+
+        // a new profile goes after the existing ones, before other tables
+        let src = "[profiles.a]\nmodules = [\"a\"]\n\n[modules.a]\nbrew = [\"git\"]\n";
+        let out = add_module_to(src, "w", None).unwrap();
+        assert_eq!(
+            out,
+            "[profiles.a]\nmodules = [\"a\"]\n\n[profiles.w]\nmodules = [\"w\"]\n\n[modules.a]\nbrew = [\"git\"]\n"
+        );
+
         // not a plain table: nothing written, a hint instead
         let e = add("profiles.p.modules = [\"a\"]\n")
             .unwrap_err()
