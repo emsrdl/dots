@@ -151,9 +151,10 @@ impl Io<'_> {
             && let Some(saved) = stty(&["-g"])
             && stty(&["raw", "-echo"]).is_some()
         {
-            write!(self.err, "{} ", ask(question))?;
-            self.err.flush()?;
-            let key = self.raw_key(pick);
+            let key = write!(self.err, "{} ", ask(question))
+                .and_then(|()| self.err.flush())
+                .map_err(Into::into)
+                .and_then(|()| self.raw_key(pick));
             stty(&[saved.trim()]);
             match key {
                 Ok(k) => writeln!(self.err, "{k}")?,
@@ -172,12 +173,17 @@ impl Io<'_> {
     }
 
     fn raw_key(&mut self, pick: impl Fn(char) -> Option<char>) -> Result<char> {
-        let mut b = [0u8];
         loop {
-            if self.input.read(&mut b)? == 0 {
+            let buf = self.input.fill_buf()?;
+            let Some(&b) = buf.first() else {
                 bail!("aborted");
-            }
-            let k = match b[0] {
+            };
+            // An escape sequence (arrow keys: ESC [ A) arrives in one read; drop
+            // all of it so its trailing letter is never taken as an answer.
+            let n = if b == 0x1b { buf.len() } else { 1 };
+            self.input.consume(n);
+            let k = match b {
+                0x1b => continue,
                 3 | 4 => bail!("aborted"),
                 b'\r' | b'\n' => '\n',
                 c => c as char,
@@ -321,6 +327,32 @@ mod tests {
         assert_eq!(pick("x\nyes\n"), Some('y'), "unknown key asks again");
         assert_eq!(pick("\n"), Some('n'), "Enter = default");
         assert_eq!(pick("x\n"), None, "end of input");
+    }
+
+    #[test]
+    fn raw_keys_skip_escape_sequences() {
+        let key = |chunks: &[&'static [u8]]| {
+            let mut inp: Box<dyn BufRead> = Box::new(&b""[..]);
+            for c in chunks.iter().rev() {
+                inp = Box::new(std::io::Read::chain(*c, inp));
+            }
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut io = Io {
+                interactive: true,
+                raw: true,
+                input: &mut inp,
+                out: &mut out,
+                err: &mut err,
+            };
+            io.raw_key(|k| "arsARS".contains(k).then_some(k)).ok()
+        };
+        assert_eq!(
+            key(&[b"\x1b[A", b"s"]),
+            Some('s'),
+            "Up arrow is not adopt-all"
+        );
+        assert_eq!(key(&[b"\x1bOA", b"\x1b", b"r"]), Some('r'));
+        assert_eq!(key(&[b"x", b"\x03", b"a"]), None, "Ctrl-C aborts");
     }
 
     #[test]

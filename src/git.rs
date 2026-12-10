@@ -325,12 +325,31 @@ impl Git {
             .parse()?)
     }
 
+    /// Commits `push` would send: `<push target>..HEAD`, all of HEAD when the
+    /// target branch does not exist yet.
+    fn outgoing_range(&self) -> String {
+        match self.push_target() {
+            Some(t) if self.ok(&["rev-parse", "--verify", "-q", &format!("refs/remotes/{t}")]) => {
+                format!("{t}..HEAD")
+            }
+            _ => "HEAD".into(),
+        }
+    }
+
+    /// Number of commits `push` would send.
+    pub fn outgoing(&self) -> Result<usize> {
+        if !self.has_commits() {
+            return Ok(0);
+        }
+        Ok(self
+            .read(&["rev-list", "--count", &self.outgoing_range()])?
+            .trim()
+            .parse()?)
+    }
+
     /// Shows the commits `push` would send (stat + patch) in git's pager.
     pub fn show_outgoing(&self) -> Result<()> {
-        let range = match self.upstream() {
-            Some(u) => format!("{u}..HEAD"),
-            None => "HEAD".into(),
-        };
+        let range = self.outgoing_range();
         let st = self
             .cmd()
             .args(["log", "--reverse", "--stat", "--patch", &range])
@@ -461,9 +480,15 @@ mod tests {
         g.read(&["config", "branch.main.pushRemote", "fork"])
             .unwrap();
         assert_eq!(g.push_target().as_deref(), Some("fork/main"));
+        assert_eq!(g.ahead().unwrap(), 0, "in sync with origin");
+        assert_eq!(
+            g.outgoing().unwrap(),
+            1,
+            "fork/main does not exist: all of HEAD"
+        );
         g.read(&["config", "--unset", "branch.main.pushRemote"])
             .unwrap();
-        assert_eq!(g.ahead().unwrap(), 0);
+        assert_eq!(g.outgoing().unwrap(), 0);
 
         // second clone pulls the change with --autostash over a dirty tree
         let other = tmp.path().join("other");
