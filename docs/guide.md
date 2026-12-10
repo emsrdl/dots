@@ -40,6 +40,7 @@ One command per intent; flags only change how it runs. Two things, two commands:
 | `dots install` | Packages, then setup scripts. `--dry` |
 | `dots link` | Links only, no git. `--dry`, `--on-conflict` |
 | `dots status` | Profiles, modules, setup scripts, links, git. `-v` lists pending changes |
+| `dots check` | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing) |
 | `dots config` | Edit this machine's config, then validate it |
 | `dots add config <path> -m <module>` | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files) |
 | `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: new profile `<name>`) |
@@ -47,6 +48,20 @@ One command per intent; flags only change how it runs. Two things, two commands:
 | `dots unlink [--copy]` | Remove dots' links; `--copy` leaves real files |
 
 `-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
+
+## Changing dots.toml
+
+There is no separate apply step: `dots` reads `dots.toml` on every run, links new files of active modules and removes links of modules no longer active, here and on every other machine at its next `dots`. Packages and setup scripts follow with `dots install`. Which profiles a machine uses lives in its own config (`dots config`).
+
+A new module:
+
+```bash
+dots add module foo --profile base         # modules/foo/ + listed in profile base
+dots add config ~/.config/foo -m foo       # move the config in, link it back
+dots                                       # commit, push
+```
+
+`dots check` tells you whether `dots.toml` is valid and linking would work, before anything changes. dots warns about a module or install that no profile uses, a profile module without a folder (create `modules/foo/` or run `dots add module foo`), and a setup script whose name matches nothing.
 
 ## Per-machine settings
 

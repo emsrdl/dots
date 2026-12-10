@@ -503,7 +503,7 @@ fn v14_invalid_manifest_is_rejected_before_any_action() {
     );
     let out = e.ok(&["link"]);
     assert!(
-        out.contains("folder `modules/missing/` is missing"),
+        out.contains("module `missing` has no folder: create `modules/missing/` or run `dots add module missing`"),
         "{out}"
     );
     assert!(is_link(&e.home.join(".zshrc")));
@@ -589,6 +589,72 @@ fn v17_installs_false_init_and_sync_never_install() {
     let out = e.ok(&["install"]);
     assert!(out.contains("running because you asked"), "{out}");
     assert!(e.repo.join("ran").exists());
+}
+
+#[test]
+fn check_validates_and_tries_linking() {
+    // before `dots init`: the repo alone, no machine part
+    let e = Env::new();
+    put(&e.repo.join("dots.toml"), MANIFEST);
+    for d in ["base", "extended", "windows", "parked"] {
+        put(&e.repo.join("modules").join(d).join(format!(".{d}")), d);
+    }
+    let out = e.ok(&["check"]);
+    assert!(out.contains("dots.toml is valid · 3 profiles"), "{out}");
+    assert!(out.contains("windows") && out.contains("by hand"), "{out}");
+    assert!(out.contains("not set up yet"), "{out}");
+    assert!(out.contains("module `parked` is in no profile"), "{out}");
+
+    // set up: active profiles marked, linking verdict
+    e.ok(&["init", "--profile", "full", "--no-install"]);
+    let out = e.ok(&["check"]);
+    assert!(
+        out.contains("● full") && out.contains("Linking on this machine works · 2 ok"),
+        "{out}"
+    );
+
+    // a foreign symlink in the way is a hard error
+    fs::remove_file(e.home.join(".base")).unwrap();
+    std::os::unix::fs::symlink("/elsewhere", e.home.join(".base")).unwrap();
+    let before = snapshot(&e.root);
+    let out = e.fail(&["check"]);
+    assert!(
+        out.contains("Linking on this machine would fail: 1 problem"),
+        "{out}"
+    );
+    assert_eq!(snapshot(&e.root), before, "check must not change anything");
+
+    // invalid manifest: error, exit ≠ 0
+    put(
+        &e.repo.join("dots.toml"),
+        "[profiles.x]
+modulez = []
+",
+    );
+    let out = e.fail(&["check"]);
+    assert!(out.contains("unknown field"), "{out}");
+}
+
+#[test]
+fn add_module_creates_the_missing_folder_of_a_listed_module() {
+    let e = Env::with_repo(
+        "[profiles.full]\nmodules = [\"base\", \"tools\"]\n",
+        &["base"],
+    );
+    let out = e.ok(&["status"]);
+    assert!(out.contains("module `tools` has no folder"), "{out}");
+    let out = e.ok(&["add", "module", "tools"]);
+    assert!(
+        out.contains("Created modules/tools (in profile full)"),
+        "{out}"
+    );
+    assert!(e.repo.join("modules/tools/.gitkeep").exists());
+    assert!(!e.ok(&["status"]).contains("has no folder"));
+    assert!(
+        e.manifest().matches("tools").count() == 1,
+        "dots.toml unchanged"
+    );
+    e.fail(&["add", "module", "tools"]);
 }
 
 #[test]

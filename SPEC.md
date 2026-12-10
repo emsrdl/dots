@@ -57,8 +57,9 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
 - `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`). `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
+- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
+- `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list each profile's modules/installs and `when` (● = this machine), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 
 ### I.output (terminal)
@@ -89,6 +90,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V17: `installs = false` → `init` skips packages + setup scripts; explicit `dots install` still runs, with a notice. `dots` (sync) never installs.
 - V18: `dots unlink --copy` replaces every owned link atomically (temp copy in target dir + `rename`) with the repo file's bytes and mode; repo files untouched; dangling owned links are removed; foreign entries untouched (V6).
 - V19: (retired with T26.)
+- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`), `setup/*.sh` naming no unit. Shown by `dots`, `link`, `install`, `status`, `init`, `check`. A profile not used by this machine never warns.
 
 ## §T
 | id | status | task | cites |
@@ -132,6 +134,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T37 | x | Release job: release-please creates the release only (`skip-github-pull-request`), the workflow tags the release commit, then release-please plans the next PR (`skip-github-release`); action v5 (Node 24) | — |
 | T38 | x | `schema.json` for `dots.toml` (Taplo / Even Better TOML); `dots init` writes the `#:schema` line | I.manifest |
 | T39 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
+| T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
 
 ## §B
 | id | date | cause | fix |

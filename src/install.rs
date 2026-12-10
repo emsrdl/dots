@@ -57,21 +57,6 @@ impl Plan {
     }
 }
 
-/// `setup/*.sh` files whose name is neither a module nor an install, so they
-/// never run (usually a typo in the file name).
-pub fn orphan_scripts(m: &Manifest, repo: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(repo.join(SETUP_DIR))
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.strip_suffix(".sh").is_some_and(|u| !m.is_unit(u)))
-        .map(|n| format!("{SETUP_DIR}/{n}"))
-        .collect();
-    v.sort();
-    v
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     pub prog: PathBuf,

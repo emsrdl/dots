@@ -88,6 +88,8 @@ enum Cmd {
     },
     /// Edit this machine's config (~/.config/dots/config.toml) in $EDITOR
     Config,
+    /// Check dots.toml and whether linking works on this machine (changes nothing)
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -189,6 +191,7 @@ fn run() -> Result<()> {
             on_conflict.into(),
         ),
         Cmd::Config => cmd_config(),
+        Cmd::Check => cmd_check(dir),
         Cmd::Install { dry } => cmd_install(&App::load(dir)?, dry.dry),
         Cmd::Link { dry, on_conflict } => cmd_link(
             &App::load(dir)?,

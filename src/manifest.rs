@@ -141,6 +141,22 @@ fn parse_when(v: &Value) -> Result<When> {
 }
 
 impl When {
+    /// `always`, `macos`, `linux + pacman`.
+    pub fn describe(&self) -> String {
+        match self {
+            When::Always => "always".into(),
+            When::If { os, has_cmd } => {
+                let mut parts = Vec::new();
+                if !os.is_empty() {
+                    let names: Vec<&str> = os.iter().map(|o| o.name()).collect();
+                    parts.push(names.join("/"));
+                }
+                parts.extend(has_cmd.iter().cloned());
+                parts.join(" + ")
+            }
+        }
+    }
+
     pub fn matches(&self, os: Os, has_cmd: &dyn Fn(&str) -> bool) -> bool {
         match self {
             When::Always => true,
@@ -314,6 +330,70 @@ impl Manifest {
 
     pub fn packages(&self, unit: &str) -> Option<&Packages> {
         self.modules.get(unit).or_else(|| self.installs.get(unit))
+    }
+
+    /// Repo warnings (V22): modules/installs no profile uses, profile modules
+    /// without a folder, setup scripts that never run. Errors are `load`'s job.
+    pub fn lint(&self, repo: &Path) -> Vec<String> {
+        let in_profiles = |pick: fn(&Profile) -> &Vec<String>| -> BTreeSet<&str> {
+            self.profiles
+                .values()
+                .flat_map(|p| pick(p).iter())
+                .map(String::as_str)
+                .collect()
+        };
+        let (used_modules, used_installs) =
+            (in_profiles(|p| &p.modules), in_profiles(|p| &p.installs));
+        let folders = subdirs(&repo.join(MODULES_DIR));
+        let mut w = Vec::new();
+        let unused: BTreeSet<&str> = folders
+            .iter()
+            .map(String::as_str)
+            .chain(self.modules.keys().map(String::as_str))
+            .filter(|n| !used_modules.contains(n))
+            .collect();
+        for n in unused {
+            w.push(format!(
+                "module `{n}` is in no profile, so it is never used (add it to a profile in {MANIFEST})"
+            ));
+        }
+        for n in self
+            .installs
+            .keys()
+            .filter(|n| !used_installs.contains(n.as_str()))
+        {
+            w.push(format!(
+                "install `{n}` is in no profile, so it is never used (add it to a profile in {MANIFEST})"
+            ));
+        }
+        for n in used_modules {
+            if !module_dir(repo, n).is_dir() {
+                w.push(format!(
+                    "module `{n}` has no folder: create `{MODULES_DIR}/{n}/` or run `dots add module {n}`"
+                ));
+            }
+        }
+        for s in self.orphan_scripts(repo) {
+            w.push(format!(
+                "{s} never runs: no module or install has that name"
+            ));
+        }
+        w
+    }
+
+    /// `setup/*.sh` files whose name is neither a module nor an install
+    /// (usually a typo in the file name).
+    fn orphan_scripts(&self, repo: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(repo.join(SETUP_DIR))
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.strip_suffix(".sh").is_some_and(|u| !self.is_unit(u)))
+            .map(|n| format!("{SETUP_DIR}/{n}"))
+            .collect();
+        v.sort();
+        v
     }
 
     pub fn is_unit(&self, name: &str) -> bool {
@@ -538,6 +618,38 @@ pacman = ["ghostty"]
 
     fn names(v: &[String]) -> Vec<&str> {
         v.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn v22_lint_finds_unused_and_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = tmp.path();
+        for d in ["base", "parked"] {
+            std::fs::create_dir_all(r.join(MODULES_DIR).join(d)).unwrap();
+        }
+        std::fs::create_dir_all(r.join(SETUP_DIR)).unwrap();
+        std::fs::write(r.join(SETUP_DIR).join("bsae.sh"), "").unwrap();
+        let m = Manifest::parse(
+            "[profiles.p]\nmodules = [\"base\", \"gone\"]\ninstalls = [\"x\"]\n\n[modules.pkgs]\nbrew = [\"git\"]\n\n[installs.x]\n[installs.idle]\n",
+        )
+        .unwrap();
+        let w = m.lint(r).join("\n");
+        for needle in [
+            "module `parked` is in no profile",
+            "module `pkgs` is in no profile",
+            "install `idle` is in no profile",
+            "module `gone` has no folder",
+            "setup/bsae.sh never runs",
+        ] {
+            assert!(w.contains(needle), "{needle}:\n{w}");
+        }
+        assert!(!w.contains("`base`") && !w.contains("install `x`"), "{w}");
+        assert_eq!(When::Always.describe(), "always");
+        let when = When::If {
+            os: vec![Os::Linux],
+            has_cmd: vec!["pacman".into()],
+        };
+        assert_eq!(when.describe(), "linux + pacman");
     }
 
     #[test]

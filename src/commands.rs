@@ -86,13 +86,13 @@ impl App {
     }
 }
 
-fn warn_orphan(script: &str) {
-    eprintln!(
-        "{}",
-        ui::warn(&format!(
-            "{script} never runs: no module or install has that name"
-        ))
-    );
+/// V22 repo warnings, on stderr.
+fn warn_lint(m: &Manifest, repo: &Path) -> usize {
+    let w = m.lint(repo);
+    for l in &w {
+        eprintln!("{}", ui::warn(l));
+    }
+    w.len()
 }
 
 fn read_line() -> Result<String> {
@@ -178,6 +178,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
 
     if a.dry {
         let m = app.manifest()?;
+        warn_lint(&m, &app.repo);
         let sel = app.selection(&m)?;
         println!("Dry run · nothing changed");
         if is_repo && let Some(up) = git.upstream() {
@@ -209,6 +210,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     }
     // Load after pull: the manifest may have changed upstream.
     let m = app.manifest()?;
+    warn_lint(&m, &app.repo);
     let sel = app.selection(&m)?;
     let res = app.link(&m, &sel, opts)?;
     // Report applied link changes before git can fail.
@@ -284,9 +286,7 @@ pub fn cmd_install(app: &App, dry: bool) -> Result<()> {
     }
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    for o in install::orphan_scripts(&m, &app.repo) {
-        warn_orphan(&o);
-    }
+    warn_lint(&m, &app.repo);
     app.install(&m, &sel, dry)
 }
 
@@ -407,9 +407,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
     for w in &lp.warnings {
         eprintln!("{}", ui::warn(w));
     }
-    for o in install::orphan_scripts(&m, &app.repo) {
-        warn_orphan(&o);
-    }
+    warn_lint(&m, &app.repo);
     Ok(())
 }
 
@@ -490,6 +488,7 @@ pub fn cmd_init(
     }
 
     let m = Manifest::load(&repo)?;
+    warn_lint(&m, &repo);
     let interactive = util::stdin_is_tty() && !yes;
     let mut profiles = if flag_profiles.is_empty() {
         m.suggest(Os::current(), &util::has_cmd)
@@ -666,6 +665,33 @@ pub fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
 pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
     let path = app.repo.join(MANIFEST);
     let src = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    // Already listed in a profile: only the folder is missing.
+    let listed_in: Vec<String> = Manifest::parse(&src)?
+        .profiles
+        .into_iter()
+        .filter(|(_, p)| p.modules.iter().any(|m| m == name))
+        .map(|(n, _)| n)
+        .collect();
+    if profile.is_none() && !listed_in.is_empty() {
+        let dir = module_dir(&app.repo, name);
+        if dir.exists() {
+            bail!("module {name} already exists ({MODULES_DIR}/{name}/)");
+        }
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(".gitkeep"), "")?;
+        println!(
+            "{}",
+            ui::done(&format!(
+                "Created {MODULES_DIR}/{name} (in profile {})",
+                listed_in.join(", ")
+            ))
+        );
+        println!(
+            "  {}",
+            util::dim(&format!("next: dots add config <path> -m {name}"))
+        );
+        return Ok(());
+    }
     let out = manifest::add_module_to(&src, name, profile)?;
     let dir = module_dir(&app.repo, name);
     if dir.exists() && !dir.is_dir() {
@@ -701,8 +727,117 @@ pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()
     Ok(())
 }
 
+/// `dots check`: is `dots.toml` valid, which profile uses what, and would
+/// linking work on this machine? Read-only; works before `dots init`.
+pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
+    let home = util::home()?;
+    let cfg = Config::load(&home)?;
+    let repo = match (dir, &cfg) {
+        (Some(d), _) => util::expand_path(d, &home)?,
+        (None, Some(c)) => c.repo.clone(),
+        (None, None) => util::default_repo(&home),
+    };
+    let path = repo.join(MANIFEST);
+    if !path.is_file() {
+        bail!("no {MANIFEST} in {}", ui::tilde(&repo, &home));
+    }
+    let m = Manifest::load(&repo)?;
+    let mine: &[String] = cfg.as_ref().map_or(&[], |c| &c.profiles);
+    println!(
+        "{}",
+        ui::done(&format!(
+            "{} is valid · {}, {}, {}",
+            ui::tilde(&path, &home),
+            ui::count(m.profiles.len(), "profile", "profiles"),
+            ui::count(m.all_modules().len(), "module", "modules"),
+            ui::count(m.installs.len(), "install", "installs"),
+        ))
+    );
+
+    let uses = |p: &manifest::Profile| {
+        let mut v: Vec<&str> = p.modules.iter().map(String::as_str).collect();
+        v.extend(p.installs.iter().map(String::as_str));
+        v.join(", ")
+    };
+    let wn = m
+        .profiles
+        .keys()
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    let wu = m
+        .profiles
+        .values()
+        .map(|p| uses(p).chars().count())
+        .max()
+        .unwrap_or(0);
+    for (name, p) in &m.profiles {
+        let mark = if mine.contains(name) { "●" } else { " " };
+        let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
+        println!(
+            "  {mark} {name:<wn$}  {:<wu$}  {}",
+            uses(p),
+            util::dim(&when)
+        );
+    }
+    if cfg.is_some() {
+        println!("  {}", util::dim("● this machine"));
+    }
+    warn_lint(&m, &repo);
+
+    let Some(cfg) = cfg else {
+        println!(
+            "{}",
+            util::dim("This machine is not set up yet: `dots init` links it")
+        );
+        return Ok(());
+    };
+    let sel = m.select(&cfg.profiles).with_context(|| {
+        format!(
+            "in {} (edit with `dots config`)",
+            util::config_path(&home).display()
+        )
+    })?;
+    let st = state::State::load(&home)?;
+    let lp = Linker::new(&home, &repo, &m, &sel.modules).plan(&st)?;
+    for it in lp
+        .items
+        .iter()
+        .filter(|i| i.action == linker::Action::Conflict)
+    {
+        eprintln!(
+            "{}",
+            ui::warn(&format!(
+                "{} differs from the repo; `dots` will ask what to do",
+                ui::tilde(&home.join(&it.rel), &home)
+            ))
+        );
+    }
+    for w in &lp.warnings {
+        eprintln!("{}", ui::warn(w));
+    }
+    for e in &lp.errors {
+        eprintln!("{}", ui::fail(e));
+    }
+    if !lp.errors.is_empty() {
+        bail!(
+            "linking on this machine would fail: {} (nothing changed)",
+            ui::count(lp.errors.len(), "problem", "problems")
+        );
+    }
+    println!(
+        "{}",
+        ui::done(&format!(
+            "Linking on this machine works · {}",
+            lp.counts().pending()
+        ))
+    );
+    Ok(())
+}
+
 pub fn cmd_link(app: &App, opts: LinkOpts) -> Result<()> {
     let m = app.manifest()?;
+    warn_lint(&m, &app.repo);
     let sel = app.selection(&m)?;
     let res = app.link(&m, &sel, opts)?;
     if opts.dry {
