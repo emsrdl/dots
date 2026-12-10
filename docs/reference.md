@@ -11,6 +11,8 @@
 ## dots.toml
 
 ```toml
+#:schema https://raw.githubusercontent.com/emsrdl/dots/main/schema.json
+
 ignore = [".backup"]                 # extra globs; .git, .gitkeep, .DS_Store always ignored
 
 [profiles.base]
@@ -35,6 +37,7 @@ mise = ["carapace"]                  # GitHub-release tools, no root needed
 - **Profiles** list modules and installs. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
 - **Packages**: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`, each installed by exactly that manager. `apt-get update` runs first; a failed batch is retried per package and every failure reported; missing managers are skipped.
 - **Names** are unique: either a module or an install.
+- **Editor support**: the `#:schema` line (written by `dots init`) gives completion, hover docs and validation in editors using Taplo, e.g. VS Code with Even Better TOML, Zed, Helix or Neovim with `taplo` LSP.
 
 ## Machine config
 

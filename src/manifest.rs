@@ -417,8 +417,13 @@ impl Ignore {
 
 // ---------------------------------------------------------------- templates
 
+/// First line of generated manifests: editor completion and validation
+/// (Taplo / Even Better TOML).
+pub const SCHEMA_LINE: &str =
+    "#:schema https://raw.githubusercontent.com/emsrdl/dots/main/schema.json\n";
+
 pub fn greenfield_manifest() -> String {
-    "[profiles.base]\nwhen = \"always\"\nmodules = [\"base\"]\n".to_string()
+    format!("{SCHEMA_LINE}\n[profiles.base]\nwhen = \"always\"\nmodules = [\"base\"]\n")
 }
 
 /// Top-level dirs that hold repo tooling, not `$HOME` mirrors.
@@ -470,11 +475,9 @@ pub fn find_modules(repo: &Path) -> (Vec<String>, bool) {
 
 /// `dots.toml` text with one profile per module.
 pub fn infer_manifest(names: &[String]) -> Result<String> {
-    let mut out = String::new();
+    let mut out = SCHEMA_LINE.to_string();
     for n in names {
-        if !out.is_empty() {
-            out.push('\n');
-        }
+        out.push('\n');
         out.push_str(&format!("[profiles.{n}]\n"));
         if let Some(w) = infer_when(n) {
             out.push_str(&format!("when = {w}\n"));
@@ -672,6 +675,7 @@ pacman = ["ghostty"]
 
     #[test]
     fn templates_are_valid() {
+        assert!(greenfield_manifest().starts_with(SCHEMA_LINE));
         let g = Manifest::parse(&greenfield_manifest()).unwrap();
         assert_eq!(g.profiles["base"].modules, vec!["base"]);
         assert!(starter_readme().contains("dots"));
@@ -698,7 +702,9 @@ pacman = ["ghostty"]
             n,
             vec!["base", "extended", "linux-arch", "linux-debian", "mac"]
         );
-        let m = Manifest::parse(&infer_manifest(&n).unwrap()).unwrap();
+        let src = infer_manifest(&n).unwrap();
+        assert!(src.starts_with(SCHEMA_LINE));
+        let m = Manifest::parse(&src).unwrap();
         assert_eq!(m.profiles["base"].when, Some(When::Always));
         assert_eq!(m.profiles["extended"].when, None);
         assert_eq!(

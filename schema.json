@@ -1,0 +1,179 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/emsrdl/dots/main/schema.json",
+  "title": "dots.toml",
+  "description": "dots manifest: profiles pick modules (folders in modules/) and installs (packages only). https://github.com/emsrdl/dots",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "ignore": {
+      "description": "Extra glob patterns never linked, matched against the path inside a module or any path component. Always ignored: .git, .gitkeep, .DS_Store.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "profiles": {
+      "description": "A named set of modules and installs. Each machine lists its profiles in ~/.config/dots/config.toml.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/profile"
+      }
+    },
+    "modules": {
+      "description": "Packages for a module. The module itself is the folder modules/<name>/; a section is only needed for packages.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/packages"
+      }
+    },
+    "installs": {
+      "description": "Packages without a folder (e.g. a desktop environment). A name is either a module or an install. Setup script: setup/<name>.sh.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/packages"
+      }
+    }
+  },
+  "definitions": {
+    "name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+$"
+    },
+    "names": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/name"
+      }
+    },
+    "strings": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "os": {
+      "description": "macos, linux or windows (aliases mac, darwin, osx, win; case and surrounding spaces ignored).",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "macos",
+            "mac",
+            "darwin",
+            "osx",
+            "linux",
+            "windows",
+            "win"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*([Mm][Aa][Cc]([Oo][Ss])?|[Dd][Aa][Rr][Ww][Ii][Nn]|[Oo][Ss][Xx]|[Ll][Ii][Nn][Uu][Xx]|[Ww][Ii][Nn]([Dd][Oo][Ww][Ss])?)\\s*$"
+        }
+      ]
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "when": {
+          "description": "Only used by `dots init` to suggest this profile. \"always\", or conditions that must all hold.",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "always"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "os": {
+                  "description": "Operating system(s): macos, linux, windows.",
+                  "oneOf": [
+                    {
+                      "$ref": "#/definitions/os"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/definitions/os"
+                      }
+                    }
+                  ]
+                },
+                "has_cmd": {
+                  "description": "Command(s) that must be on PATH, e.g. \"pacman\".",
+                  "$ref": "#/definitions/strings"
+                }
+              }
+            }
+          ]
+        },
+        "modules": {
+          "description": "Folders in modules/ this profile links.",
+          "$ref": "#/definitions/names"
+        },
+        "installs": {
+          "description": "[installs.<name>] sections this profile installs.",
+          "$ref": "#/definitions/names"
+        }
+      }
+    },
+    "packages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "brew": {
+          "description": "Homebrew formulae; \"cask:<name>\" for casks (macOS only).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "not": {
+              "const": "cask:"
+            }
+          }
+        },
+        "pacman": {
+          "description": "pacman packages (Arch).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "apt": {
+          "description": "apt packages (Debian, Ubuntu). `apt-get update` runs first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mise": {
+          "description": "Tools installed with `mise use --global` (GitHub releases, no root).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
