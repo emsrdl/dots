@@ -68,8 +68,8 @@ brew = ["fish", "neovim", "cask:ghostty"]
 ## Install
 
 ```bash
-brew install emsrdl/tap/dots                                              # macOS (or Linux with Homebrew)
-curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh   # Linux, macOS: ~/.local/bin, no root
+brew install emsrdl/tap/dots                                                   # macOS (or Linux with Homebrew)
+curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh  # Linux, macOS: ~/.local/bin, no root
 ```
 
 The script picks the release for your OS and CPU and checks it against the release's `SHA256SUMS` before installing. Set up a new machine in one line:
