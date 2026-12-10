@@ -1,5 +1,12 @@
 # Guide
 
+## How it fits together
+
+- A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
+- An **install** is packages and/or a setup script without a folder, e.g. system settings.
+- A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.
+- Each machine picks its profiles, and whether it installs packages, once (`dots init`, later `dots config`). Everything else comes from `dots.toml` in the repo.
+
 ## Getting started
 
 **New machine, existing dots repo**
@@ -8,7 +15,9 @@
 dots init git@github.com:you/dotfiles.git
 ```
 
-Clones to `~/.files` (`--dir` to change), suggests profiles from each profile's `when` (type more to add them; `dots config` to remove one later), asks whether this machine installs packages, then links and installs. The URL stays in git as `origin`. Scripted: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
+Clones to `~/.files` (`--dir` to change it) and keeps the URL as `origin`. dots suggests the profiles whose `when` matches this machine; type more names to add them. It asks whether this machine installs packages, then links and installs. Change the profiles later with `dots config`.
+
+Without questions, e.g. in a script: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
 
 **From scratch**
 
@@ -27,13 +36,20 @@ $EDITOR ~/.files/dots.toml                 # review, commit the move
 dots init                                  # sets up the machine
 ```
 
-On a machine that still has stow's links, remove them first, while the old layout is checked out: `cd ~/.files && stow -D --no-folding -t ~ <packages>`, then `git pull` and `dots init`. Links to single files would be taken over anyway, but stow also links whole folders (`~/.config/fish → .files/base/.config/fish`); dots stops at those before changing anything and names them.
+Other machines still have stow's links. Remove them there while the old layout is still checked out, then switch:
+
+```bash
+cd ~/.files && stow -D --no-folding -t ~ <packages>
+git pull && dots init
+```
+
+dots would take over stow's links to single files, but stow also links whole folders (`~/.config/fish → .files/base/.config/fish`). dots stops at those before changing anything and names them.
 
 **Other layouts** (files at the repo root, chezmoi, bare repos): move files into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`.
 
 ## Commands
 
-One command per intent; flags only change how it runs. Two things, two commands: `dots && dots install`.
+One command per intent; flags only change how it runs. `dots` syncs but never installs packages; to do both, run `dots && dots install`.
 
 | Command | What it does |
 | --- | --- |
@@ -70,6 +86,18 @@ dots                                       # commit, push
 ## Per-machine settings
 
 Configs are the same on every machine; differences go in a local file that the shared config includes and that never enters the repo, e.g. `~/.gitconfig.local` (`[include] path = ~/.gitconfig.local`) or `~/.config/fish/local.fish` (`test -f …; and source …`). dots leaves such files alone, and `dots add config` keeps `local.*` / `*.local` files out of the repo.
+
+## Shell completion
+
+Homebrew sets it up. Otherwise:
+
+```bash
+mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish
+mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfunc $fpath) before compinit
+mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
+```
+
+The bash line needs the `bash-completion` package; without it, add `eval "$(dots completions bash)"` to `~/.bashrc`.
 
 ## Updating
 

@@ -64,6 +64,6 @@ apply() { chsh -s "$(command -v fish)"; }
 
 - Absolute, file-level links; every change is an atomic rename. Missing folders (`~/.config/zed/`) are created; folders in `$HOME` stay real folders, so other files in them are left alone.
 - Plan → decide → apply: foreign symlinks, folders in the way, or duplicate files stop everything before the first change; all conflicts are decided before any is applied.
-- `[a]dopt` takes the `$HOME` version into the repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip`; uppercase applies to all.
+- `[a]dopt` takes the `$HOME` version into the repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip` leaves both; `[q]uit` stops with nothing changed; uppercase applies to all remaining files.
 - Identical copies (apps replacing links on save) silently become links again.
 - Unneeded links are removed and empty folders pruned, never `~` or `~/.config`. `dots unlink` only touches links dots created.

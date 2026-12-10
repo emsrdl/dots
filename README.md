@@ -28,6 +28,24 @@ $ dots
 - **No lock-in.** `dots unlink --copy` leaves real files behind.
 - **One static binary** for macOS and Linux.
 
+When an app has replaced a link with a different file, dots shows the diff and asks, before touching anything:
+
+```console
+$ dots link
+! ~/.config/zed/settings.json differs from the repo
+  --- repo/modules/base/.config/zed/settings.json
+  +++ ~/.config/zed/settings.json
+  @@ -1,4 +1,4 @@
+   {
+  -  "theme": "One Dark",
+  +  "theme": "Ayu Light",
+     "vim_mode": true
+   }
+? Keep which? [a]dopt yours [r]estore repo's [s]kip [q]uit (uppercase = all) r
+✓ Linked 1 file (1 restored)
+  → ~/.config/zed/settings.json (backup: ~/.local/state/dots/backups/…/settings.json)
+```
+
 ## Quick look
 
 ```
@@ -60,23 +78,9 @@ The script picks the release for your OS and CPU and checks it against the relea
 curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh -s -- init git@github.com:you/dotfiles.git
 ```
 
-Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`.
+Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`. Shell completion and updates: see the [guide](docs/guide.md#shell-completion).
 
-Tab completion: Homebrew sets it up. Otherwise:
-
-```bash
-mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish
-mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfunc $fpath) before compinit
-mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
-```
-
-The bash line needs the `bash-completion` package; without it, add `eval "$(dots completions bash)"` to `~/.bashrc`.
-
-### Updating
-
-`dots self-update` (Homebrew: `brew upgrade dots`). `dots status` mentions a new release, checked at most once a day; `DOTS_NO_UPDATE_CHECK=1` turns that off. Automatic updates on a server: see the [guide](docs/guide.md#updating).
-
-## Start
+## Getting started
 
 ```bash
 dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
@@ -85,7 +89,7 @@ dots add config ~/.config/fish -m base      # bring a config in
 dots                                        # daily sync
 ```
 
-Coming from GNU Stow or another tool, all commands and options: [Guide](docs/guide.md). Configuration, setup scripts, safety details: [Reference](docs/reference.md).
+How profiles, modules and installs fit together, moving from GNU Stow, all commands: [Guide](docs/guide.md). Configuration, setup scripts, safety details: [Reference](docs/reference.md).
 
 ## Compared to
 
