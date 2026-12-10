@@ -46,7 +46,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 ### I.cli (`dots`)
 - Rule: one command per intent; flags only change how/how much, never what.
 - Global optional override: `--dir <path>`.
-- `dots [--dry|--dry-run] [-y|--yes] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — daily sync: `git pull --autostash` → reconcile links → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → changed files summary + push prompt (`[y/N]`, skipped with `-y`). Never installs. Repos without remote skip pull/push cleanly.
+- `dots [--dry|--dry-run] [-y|--yes] [-m|--message <msg>] [--on-conflict prompt|abort|adopt|restore]` — daily sync: `git pull --autostash` → reconcile links → `git add -A` + commit (`update: <YYYY-MM-DD HH:MM UTC> from <host>` or `-m`) → changed files summary + push prompt (`[y]es [N]o [d]iff`, `d` pages the outgoing commits' stat + diff and asks again; skipped with `-y`). Never installs. Repos without remote skip pull/push cleanly.
 - `dots init [url] [--profile <p>]... [--no-install] [-y|--yes] [--on-conflict prompt|abort|adopt|restore]` — set up this machine once:
   1. Machine config already exists → error (edit it instead).
   2. `url` → clone into repo dir (absent or empty).
@@ -71,6 +71,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Prefixes: `✓` done (past tense: "Pushed", "Linked"), `!` warning, `?` question, `✗` error. Changed links are listed under their summary: `+` new, `=` healed, `~` relinked, `−` removed, `←` adopted, `→` restored, `·` skipped; at most 10 lines unless `-v`.
 - Nothing to do → a single line (`✓ Up to date · 57 links`).
 - git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
+- Questions: `? <question> <keys>`. Two choices `[y/N]` / `[Y/n]` (uppercase = Enter's default); more choices as words `[y]es [N]o [d]iff`; free text ends in `›` and needs Enter. Key questions take one keypress on a TTY (raw mode via system `stty`, always restored), echo the answer (Enter shows the default), ignore other keys; Ctrl-C / Ctrl-D abort. Without a TTY they read a line.
 - Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
 - Errors, warnings and questions go to stderr (results to stdout); colours only on a TTY and never with `NO_COLOR`.
 

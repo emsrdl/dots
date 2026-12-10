@@ -66,7 +66,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     }
     let msg = a.message.clone().unwrap_or_else(git::default_message);
     let commit = git.commit_all(&msg)?;
-    let ahead = if git.has_remote() { git.ahead()? } else { 0 };
+    let ahead = if git.has_remote() { git.outgoing()? } else { 0 };
 
     if pulled == 0 && !res.changed() && commit.is_none() && ahead == 0 {
         println!("{}", ui::done(&format!("Up to date · {}", res.summary())));
@@ -104,7 +104,13 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     let go = if a.yes {
         true
     } else if ui::stdin_is_tty() {
-        with_terminal(|io| io.confirm(&format!("Push {commits} to {target}?"), false))?
+        let q = format!("Push {commits} to {target}? [y]es [N]o [d]iff");
+        loop {
+            match with_terminal(|io| io.choose(&q, "yYnNdD", Some('n')))? {
+                Some('d' | 'D') => git.show_outgoing()?,
+                k => break matches!(k, Some('y' | 'Y')),
+            }
+        }
     } else {
         eprintln!(
             "{}",

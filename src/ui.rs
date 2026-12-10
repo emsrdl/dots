@@ -3,10 +3,11 @@
 use std::env;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
@@ -109,10 +110,12 @@ pub fn tilde_rel(rel: &Path) -> String {
     format!("~/{}", rel.display())
 }
 
-/// The terminal, injectable for tests: `interactive` = stdin is a TTY.
+/// The terminal, injectable for tests: `interactive` = stdin is a TTY,
+/// `raw` = answer single-key questions without Enter (real terminal only).
 /// Results go to `out`; warnings, questions and everything else to `err`.
 pub struct Io<'a> {
     pub interactive: bool,
+    pub raw: bool,
     pub input: &'a mut dyn BufRead,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
@@ -130,14 +133,89 @@ impl Io<'_> {
         Ok(Some(line.trim().to_string()))
     }
 
-    /// `question [Y/n]` / `[y/N]`; Enter or end of input = the default.
-    pub fn confirm(&mut self, question: &str, default_yes: bool) -> Result<bool> {
-        let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
-        Ok(match self.ask(&format!("{question} {hint}"))?.as_deref() {
-            None | Some("") => default_yes,
-            Some(a) => matches!(a, "y" | "Y" | "yes"),
-        })
+    /// One of `keys`; Enter picks `default` (ignored without one), end of
+    /// piped input `None`. On a TTY a single keypress, no Enter, echoed;
+    /// other keys are ignored, Ctrl-C / Ctrl-D abort. Piped: the first
+    /// character of a line, asking again until it is one of `keys`.
+    pub fn choose(
+        &mut self,
+        question: &str,
+        keys: &str,
+        default: Option<char>,
+    ) -> Result<Option<char>> {
+        let pick = |k: char| match k {
+            '\n' => default,
+            k => keys.contains(k).then_some(k),
+        };
+        if self.raw
+            && let Some(saved) = stty(&["-g"])
+            && stty(&["raw", "-echo"]).is_some()
+        {
+            let key = write!(self.err, "{} ", ask(question))
+                .and_then(|()| self.err.flush())
+                .map_err(Into::into)
+                .and_then(|()| self.raw_key(pick));
+            stty(&[saved.trim()]);
+            match key {
+                Ok(k) => writeln!(self.err, "{k}")?,
+                Err(_) => writeln!(self.err)?,
+            }
+            return key.map(Some);
+        }
+        loop {
+            let Some(line) = self.ask(question)? else {
+                return Ok(None);
+            };
+            if let Some(k) = pick(line.chars().next().unwrap_or('\n')) {
+                return Ok(Some(k));
+            }
+        }
     }
+
+    fn raw_key(&mut self, pick: impl Fn(char) -> Option<char>) -> Result<char> {
+        loop {
+            let buf = self.input.fill_buf()?;
+            let Some(&b) = buf.first() else {
+                bail!("aborted");
+            };
+            // An escape sequence (arrow keys: ESC [ A) arrives in one read; drop
+            // all of it so its trailing letter is never taken as an answer.
+            let n = if b == 0x1b { buf.len() } else { 1 };
+            self.input.consume(n);
+            let k = match b {
+                0x1b => continue,
+                3 | 4 => bail!("aborted"),
+                b'\r' | b'\n' => '\n',
+                c => c as char,
+            };
+            if let Some(k) = pick(k) {
+                return Ok(k);
+            }
+        }
+    }
+
+    /// `question [Y/n]` / `[y/N]`; Enter or end of piped input = the default.
+    pub fn confirm(&mut self, question: &str, default_yes: bool) -> Result<bool> {
+        let (hint, default) = if default_yes {
+            ("[Y/n]", 'y')
+        } else {
+            ("[y/N]", 'n')
+        };
+        let key = self.choose(&format!("{question} {hint}"), "yYnN", Some(default))?;
+        Ok(key.unwrap_or(default).eq_ignore_ascii_case(&'y'))
+    }
+}
+
+/// `stty <args>` on the inherited stdin (the terminal); its output, `None` on failure.
+fn stty(args: &[&str]) -> Option<String> {
+    let out = Command::new("stty")
+        .args(args)
+        .stdin(Stdio::inherit())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Indent every line of a block (tool output, diffs) under a result line.
@@ -216,6 +294,7 @@ mod tests {
             let (mut inp, mut out, mut err) = (input.as_bytes(), Vec::new(), Vec::new());
             let mut io = Io {
                 interactive: true,
+                raw: false,
                 input: &mut inp,
                 out: &mut out,
                 err: &mut err,
@@ -229,6 +308,51 @@ mod tests {
         assert!(answer("\n", true));
         assert!(answer("", true), "end of input = default");
         assert!(!answer("nope\n", true));
+    }
+
+    #[test]
+    fn choose_takes_first_char_and_reasks() {
+        let pick = |input: &str| {
+            let (mut inp, mut out, mut err) = (input.as_bytes(), Vec::new(), Vec::new());
+            let mut io = Io {
+                interactive: true,
+                raw: false,
+                input: &mut inp,
+                out: &mut out,
+                err: &mut err,
+            };
+            io.choose("Push?", "ynd", Some('n')).unwrap()
+        };
+        assert_eq!(pick("d\n"), Some('d'));
+        assert_eq!(pick("x\nyes\n"), Some('y'), "unknown key asks again");
+        assert_eq!(pick("\n"), Some('n'), "Enter = default");
+        assert_eq!(pick("x\n"), None, "end of input");
+    }
+
+    #[test]
+    fn raw_keys_skip_escape_sequences() {
+        let key = |chunks: &[&'static [u8]]| {
+            let mut inp: Box<dyn BufRead> = Box::new(&b""[..]);
+            for c in chunks.iter().rev() {
+                inp = Box::new(std::io::Read::chain(*c, inp));
+            }
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let mut io = Io {
+                interactive: true,
+                raw: true,
+                input: &mut inp,
+                out: &mut out,
+                err: &mut err,
+            };
+            io.raw_key(|k| "arsARS".contains(k).then_some(k)).ok()
+        };
+        assert_eq!(
+            key(&[b"\x1b[A", b"s"]),
+            Some('s'),
+            "Up arrow is not adopt-all"
+        );
+        assert_eq!(key(&[b"\x1bOA", b"\x1b", b"r"]), Some('r'));
+        assert_eq!(key(&[b"x", b"\x03", b"a"]), None, "Ctrl-C aborts");
     }
 
     #[test]
