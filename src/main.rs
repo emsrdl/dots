@@ -9,12 +9,11 @@ mod ui;
 mod update;
 mod util;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 
 use crate::commands::*;
@@ -189,7 +188,7 @@ fn run() -> Result<()> {
         } => cmd_init(dir, url.as_deref(), &profiles, no_install, yes, on_conflict),
         Cmd::Config => cmd_config(),
         Cmd::SelfUpdate => update::self_update(),
-        Cmd::Completions { shell } => completions(shell),
+        Cmd::Completions { shell } => cmd_completions(shell, &mut Cli::command()),
         Cmd::Check => cmd_check(dir),
         Cmd::Install { dry } => cmd_install(&App::load(dir)?, dry.dry),
         Cmd::Link { dry, on_conflict } => cmd_link(
@@ -214,25 +213,6 @@ fn run() -> Result<()> {
         }
         Cmd::Unlink { dry, copy } => cmd_unlink(&App::load(dir)?, dry.dry, copy),
     }
-}
-
-/// The completion script for `shell`, generated from the clap definition.
-fn completions(shell: Shell) -> Result<()> {
-    let mut out = std::io::stdout();
-    clap_complete::generate(shell, &mut Cli::command(), "dots", &mut out);
-    if shell == Shell::Fish {
-        // clap's fish script offers no values for positional arguments.
-        let shells: Vec<String> = Shell::value_variants()
-            .iter()
-            .filter_map(|s| s.to_possible_value().map(|v| v.get_name().to_string()))
-            .collect();
-        writeln!(
-            out,
-            "complete -c dots -n \"__fish_dots_using_subcommand completions\" -f -a \"{}\"",
-            shells.join(" ")
-        )?;
-    }
-    Ok(())
 }
 
 fn main() -> ExitCode {
