@@ -2,6 +2,7 @@
 
 ## How it fits together
 
+- Your **dotfiles repo** (default `~/.files`) is a git repo of your config files, separate from dots itself.
 - A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
 - An **install** is packages and/or a setup script without a folder, e.g. system settings.
 - A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.

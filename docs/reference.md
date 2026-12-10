@@ -1,6 +1,6 @@
 # Reference
 
-## Dotfiles repo layout
+## Dotfiles repo layout (your config files)
 
 | Path | Purpose |
 | --- | --- |

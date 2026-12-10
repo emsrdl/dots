@@ -26,7 +26,7 @@ use crate::linker::{LinkOpts, OnConflict};
     about = "Dotfiles as plain folders: file-level symlinks, profiles, packages, one-command git sync"
 )]
 struct Cli {
-    /// Dotfiles repo (default: `repo` from the machine config)
+    /// Your dotfiles repo with the config files (default: `repo` from the machine config)
     #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
     dir: Option<PathBuf>,
 

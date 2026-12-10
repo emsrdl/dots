@@ -2,7 +2,7 @@
 
 **Your dotfiles as plain folders. One command keeps every machine in sync.**
 
-dots symlinks a git repo of ordinary config files into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
+dots symlinks your dotfiles repo, a git repo of ordinary config files, into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
 
 ```console
 $ dots
