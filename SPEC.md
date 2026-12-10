@@ -51,7 +51,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
   2. `url` → clone into repo dir (absent or empty).
   3. Repo dir absent → greenfield: `git init -b main`, `modules/base/`, `dots.toml`, `README.md`.
   4. Repo dir without `dots.toml` → modules from `modules/*`, or else top-level folders (minus `scripts`, `assets`, `docs`, `setup`, hidden) moved into `modules/` (`git mv`); write inferred `dots.toml` (one profile per module) and stop for review; no module folders → error explaining the layout, nothing written.
-  5. Otherwise: suggest profiles (`--profile` or matching `when`), confirm interactively unless `-y`/non-TTY; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
+  5. Otherwise: suggest profiles (`--profile` or matching `when`); interactively (unless `-y`/non-TTY) typed profiles are added to the suggestions (duplicates ignored), never replace them; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
 - `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
 - `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.

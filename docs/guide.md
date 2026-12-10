@@ -8,7 +8,7 @@
 dots init git@github.com:you/dotfiles.git
 ```
 
-Clones to `~/.files` (`--dir` to change), suggests profiles from each profile's `when`, asks you to confirm and whether this machine installs packages, then links and installs. The URL stays in git as `origin`. Scripted: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
+Clones to `~/.files` (`--dir` to change), suggests profiles from each profile's `when` (type more to add them; `dots config` to remove one later), asks whether this machine installs packages, then links and installs. The URL stays in git as `origin`. Scripted: `dots init <url> --profile base --profile mac -y [--no-install] [--on-conflict restore]`.
 
 **From scratch**
 
