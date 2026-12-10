@@ -107,7 +107,8 @@ The bash line needs the `bash-completion` package; without it, add `eval "$(dots
 
 ## Updating
 
-`dots self-update` installs the latest release, checked against `SHA256SUMS`; on any failure the old binary stays. With Homebrew: `brew upgrade dots`.
+`brew upgrade dots` with Homebrew.
+`dots self-update` installs the latest release, checked against `SHA256SUMS`; on any failure the old binary stays. 
 
 `dots status` mentions a new release, checked at most once a day (`DOTS_NO_UPDATE_CHECK=1` turns that off). dots never updates itself; on a server, run `dots self-update` daily from cron:
 
