@@ -683,6 +683,31 @@ fn v21_status_update_hint_uses_daily_cache() {
 }
 
 #[test]
+fn completions_cover_commands_flags_and_values() {
+    let e = Env::new();
+    let fish = e.ok(&["completions", "fish"]);
+    for needle in [
+        "complete -c dots",
+        "-a \"self-update\"",
+        "-l on-conflict",
+        "adopt\\t'Keep your version and move it into the repo'",
+        "(__fish_complete_directories)",
+        "function __fish_dots_using_subcommand",
+        "__fish_dots_using_subcommand completions\" -f -a \"bash elvish fish powershell zsh\"",
+    ] {
+        assert!(fish.contains(needle), "fish: {needle}\n{fish}");
+    }
+    for shell in ["zsh", "bash"] {
+        let out = e.ok(&["completions", shell]);
+        assert!(
+            out.contains("self-update") && out.contains("restore"),
+            "{shell}"
+        );
+    }
+    e.fail(&["completions", "tcsh"]);
+}
+
+#[test]
 fn warnings_go_to_stderr() {
     let e = Env::with_repo(SCRIPTED, &["base"]);
     put(&e.repo.join("setup/bsae.sh"), "apply() { :; }\n");

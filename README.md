@@ -62,6 +62,16 @@ curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh -s
 
 Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`.
 
+Tab completion: Homebrew sets it up. Otherwise:
+
+```bash
+mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish
+mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfunc $fpath) before compinit
+mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
+```
+
+The bash line needs the `bash-completion` package; without it, add `eval "$(dots completions bash)"` to `~/.bashrc`.
+
 ### Updating
 
 `dots self-update` (Homebrew: `brew upgrade dots`). `dots status` mentions a new release, checked at most once a day; `DOTS_NO_UPDATE_CHECK=1` turns that off. Automatic updates on a server: see the [guide](docs/guide.md#updating).

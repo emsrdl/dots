@@ -3,6 +3,7 @@
 
 mod add;
 mod check;
+mod completions;
 mod config;
 mod init;
 mod install;
@@ -12,6 +13,7 @@ mod sync;
 
 pub use add::{cmd_add_config, cmd_add_module, cmd_add_setup};
 pub use check::cmd_check;
+pub use completions::cmd_completions;
 pub use config::cmd_config;
 pub use init::cmd_init;
 pub use install::cmd_install;

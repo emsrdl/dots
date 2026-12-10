@@ -4,7 +4,7 @@
 Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
-- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `globset`, `anyhow`; `tempfile` dev-only). Diffs come from system `git diff --no-index`.
+- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap` + `clap_complete`, `serde`, `toml`, `globset`, `anyhow`; `tempfile` dev-only). Diffs come from system `git diff --no-index`.
 - Targets: macOS (`arm64`), Linux (`x86_64`, `arm64`).
 - Git operations via system `git` binary (`std::process::Command`), never `libgit2`/`git2` (preserves SSH agent, `gh` credential helper, `--autostash`, clean cross-compile).
 - Default dotfiles repo dir: `~/.files` (overridable via `--dir` or machine config).
@@ -62,6 +62,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
 - `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list each profile's modules/installs and `when` (● = this machine), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
+- `dots completions <fish|zsh|bash|elvish|powershell>` — completion script on stdout, generated from the clap definition (subcommands, flags, value lists, help texts, file/dir hints); the Homebrew formula installs them via `generate_completions_from_executable`.
 - `dots self-update` — replace this binary with the latest GitHub release (system `curl`, `sha256sum`/`shasum`, `tar`; latest = `/releases/latest` redirect). Homebrew/cargo installs: only print `brew upgrade dots` / `cargo install … --force`.
 - `install.sh` (repo root): `curl … | sh [-s -- <dots args>]` — release for `uname -s`/`-m`, verified against `SHA256SUMS`, atomically installed to `$DOTS_INSTALL_DIR` (default `~/.local/bin`); `DOTS_VERSION` pins; trailing args run `dots <args>` with the terminal as stdin.
 
@@ -145,6 +146,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T42 | x | Structure: `src/commands/` one file per intent, `src/linker/add.rs` for `dots add config`; public items limited to what other modules use; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
 | T43 | x | Lean pass: diffs via `git diff --no-index` (drop `similar`), update check without lock file, `Selection::units` inlined; §C deps corrected | V5, V21 |
 | T44 | x | Drop `toml_edit`: `add module` edits `dots.toml` as text, verified by re-parsing | I.cli, V14 |
+| T45 | x | Shell completions (`dots completions <shell>`, `clap_complete`), help texts for every argument and value, Homebrew formula installs them | I.cli |
 
 ## §B
 | id | date | cause | fix |

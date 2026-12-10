@@ -50,10 +50,12 @@ class Dots < Formula
 
   def install
     bin.install "dots"
+    generate_completions_from_executable(bin/"dots", "completions")
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/dots --version")
+    assert_match "complete -c dots", shell_output("#{bin}/dots completions fish")
   end
 end
 RUBY
