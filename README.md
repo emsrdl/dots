@@ -6,15 +6,17 @@ dots symlinks a git repo of ordinary config files into `$HOME`, file by file. Ea
 
 ```console
 $ dots
-==> pull
-==> link
-  + link ~/.config/atuin/config.toml
-  = heal ~/.config/zed/settings.json
-ok 57 · create 1 · normalize 0 · heal 1 · conflicts 0 · unlink 0 · hard errors 0
-==> commit
-  committed: update: 2026-12-09 21:40 UTC from macbook
-==> push (1 commit(s))
-Push? [y/N] y
+✓ Pulled 2 commits
+✓ Linked 59 files (2 new, 1 healed)
+  + ~/.config/atuin/config.toml
+  + ~/.config/zed/keymap.json
+  = ~/.config/zed/settings.json
+✓ Committed 3 files (+12 −4)
+? Push 1 commit to origin/main? [y/N] y
+✓ Pushed to origin/main
+
+$ dots
+✓ Up to date · 59 links
 ```
 
 ## Why dots

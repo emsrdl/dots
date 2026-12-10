@@ -38,5 +38,5 @@ command -v tmux >/dev/null || fail "tmux missing (per-package retry)"
 [ -f ~/setup-ran ] || fail "setup script did not run"
 
 dots install 2>&1 | tee /tmp/out2 || true
-grep -q "ok (already set up)" /tmp/out2 || fail "setup script not idempotent"
+grep -q "already set up" /tmp/out2 || fail "setup script not idempotent"
 echo "PASS $1"

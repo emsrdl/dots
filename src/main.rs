@@ -5,6 +5,7 @@ mod install;
 mod linker;
 mod manifest;
 mod state;
+mod ui;
 mod util;
 
 use std::path::PathBuf;
@@ -27,6 +28,10 @@ struct Cli {
     /// Dotfiles repo (default: `repo` from the machine config)
     #[arg(long, global = true, value_name = "PATH")]
     dir: Option<PathBuf>,
+
+    /// Show everything: every file and link, and the output of git and package managers
+    #[arg(short, long, global = true)]
+    verbose: bool,
 
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -67,11 +72,7 @@ enum Cmd {
         on_conflict: ConflictArg,
     },
     /// Overview of this machine: profiles, modules, links, git
-    Status {
-        /// List every pending link change
-        #[arg(short, long)]
-        verbose: bool,
-    },
+    Status,
     /// Add a config, setup script, or module to the repo
     Add {
         #[command(subcommand)]
@@ -160,6 +161,7 @@ fn run() -> Result<()> {
             "-y/-m/--dry/--on-conflict belong to `dots` (sync) itself; put them after the subcommand"
         );
     }
+    ui::set_verbose(cli.verbose);
     let dir = cli.dir.as_deref();
     let Some(cmd) = cli.cmd else {
         let s = cli.sync;
@@ -195,7 +197,7 @@ fn run() -> Result<()> {
                 on_conflict: on_conflict.into(),
             },
         ),
-        Cmd::Status { verbose } => cmd_status(&App::load(dir)?, verbose),
+        Cmd::Status => cmd_status(&App::load(dir)?),
         Cmd::Add { what } => {
             let app = App::load(dir)?;
             match what {
@@ -216,7 +218,13 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{} {e:#}", util::red("error:"));
+            let msg = format!("{e:#}");
+            let mut c = msg.chars();
+            let msg = match c.next() {
+                Some(f) => f.to_uppercase().chain(c).collect(),
+                None => msg,
+            };
+            eprintln!("{}", ui::fail(&msg));
             ExitCode::FAILURE
         }
     }

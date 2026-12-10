@@ -10,9 +10,10 @@ use anyhow::{Context, Result, bail};
 use crate::config::Config;
 use crate::git::{self, Git};
 use crate::install;
-use crate::linker::{self, Io, LinkOpts, Linker, OnConflict};
+use crate::linker::{self, Io, LinkOpts, LinkResult, Linker, OnConflict};
 use crate::manifest::{self, MANIFEST, MODULES_DIR, Manifest, SETUP_DIR, Selection, module_dir};
 use crate::state;
+use crate::ui;
 use crate::util::{self, Os};
 
 /// A machine set up with `dots init`: config + repo + its resolved profiles.
@@ -57,7 +58,7 @@ impl App {
         })
     }
 
-    fn link(&self, m: &Manifest, sel: &Selection, opts: LinkOpts) -> Result<linker::Counts> {
+    fn link(&self, m: &Manifest, sel: &Selection, opts: LinkOpts) -> Result<LinkResult> {
         let stdin = io::stdin();
         let mut input = stdin.lock();
         let mut out = io::stdout();
@@ -82,19 +83,13 @@ impl App {
     }
 }
 
-fn heading(s: &str) {
-    println!("{}", util::bold(&util::cyan(&format!("==> {s}"))));
-}
-
 fn warn_orphan(script: &str) {
-    println!(
-        "{} {script} never runs: no module or install has that name",
-        util::yellow("warning:")
+    eprintln!(
+        "{}",
+        ui::warn(&format!(
+            "{script} never runs: no module or install has that name"
+        ))
     );
-}
-
-fn note(s: &str) {
-    println!("{} {s}", util::yellow("note:"));
 }
 
 fn read_line() -> Result<String> {
@@ -104,7 +99,8 @@ fn read_line() -> Result<String> {
 }
 
 fn confirm(question: &str, default_yes: bool) -> Result<bool> {
-    print!("{question} [{}] ", if default_yes { "Y/n" } else { "y/N" });
+    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+    print!("{} ", ui::ask(&format!("{question} {hint}")));
     io::stdout().flush()?;
     Ok(match read_line()?.as_str() {
         "" => default_yes,
@@ -120,6 +116,36 @@ fn csv(s: &str) -> Vec<String> {
         .collect()
 }
 
+fn print_link(res: &LinkResult) {
+    println!("{}", ui::done(&res.summary()));
+    for l in res.lines() {
+        println!("{l}");
+    }
+}
+
+/// Dry run: what a link run would change, conflicts with their diff.
+fn print_link_preview(res: &LinkResult) {
+    let lines = res.lines();
+    if lines.is_empty() && res.conflicts.is_empty() {
+        println!(
+            "  {}",
+            util::dim(&format!("{}, nothing to link", res.summary()))
+        );
+    }
+    for l in lines {
+        println!("{l}");
+    }
+    for c in &res.conflicts {
+        println!("{c}");
+    }
+    if res.counts.conflict > 0 {
+        println!(
+            "  {}",
+            util::dim("decide with `dots link` in a terminal, or --on-conflict adopt|restore")
+        );
+    }
+}
+
 // ---------------------------------------------------------------- commands
 
 pub struct SyncOpts {
@@ -130,81 +156,106 @@ pub struct SyncOpts {
 }
 
 pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
-    let dry = a.dry;
     let git = Git::new(&app.repo);
     let is_repo = git.is_repo();
+    let opts = LinkOpts {
+        dry: a.dry,
+        on_conflict: a.on_conflict,
+    };
 
-    heading("pull");
-    if !is_repo {
-        println!("  not a git repo; skipping git");
-    } else if git.upstream().is_none() {
-        println!("  no upstream; skipping pull");
-    } else if dry {
-        println!("  would run: git pull --autostash");
-    } else {
-        git.pull()?;
-    }
-
-    // Load after pull: the manifest may have changed upstream.
-    let m = app.manifest()?;
-    let sel = app.selection(&m)?;
-    heading("link");
-    app.link(
-        &m,
-        &sel,
-        LinkOpts {
-            dry,
-            on_conflict: a.on_conflict,
-        },
-    )?;
-
-    if !is_repo {
-        return Ok(());
-    }
-    heading("commit");
-    if dry {
-        let st = git.status_short()?;
-        if st.trim().is_empty() {
-            println!("  nothing to commit");
-        } else {
-            println!("  would commit:\n{st}");
+    if a.dry {
+        let m = app.manifest()?;
+        let sel = app.selection(&m)?;
+        println!("Dry run · nothing changed");
+        if is_repo && let Some(up) = git.upstream() {
+            println!("  ↓ would pull from {up}");
+        }
+        print_link_preview(&app.link(&m, &sel, opts)?);
+        if is_repo {
+            let n = git.status_short()?.lines().count();
+            if n > 0 {
+                println!("  ↑ {} to commit", ui::count(n, "file", "files"));
+            }
         }
         return Ok(());
     }
-    let msg = a.message.clone().unwrap_or_else(git::default_message);
-    if git.commit_all(&msg)? {
-        println!("  {}", util::green(&format!("committed: {msg}")));
-    } else {
-        println!("  nothing to commit");
-    }
 
-    if !git.has_remote() {
+    let pulled = if is_repo { git.pull()?.unwrap_or(0) } else { 0 };
+    if pulled > 0 {
+        println!(
+            "{}",
+            ui::done(&format!(
+                "Pulled {}",
+                ui::count(pulled, "commit", "commits")
+            ))
+        );
+    }
+    // Load after pull: the manifest may have changed upstream.
+    let m = app.manifest()?;
+    let sel = app.selection(&m)?;
+    let res = app.link(&m, &sel, opts)?;
+    if !is_repo {
+        print_link(&res);
         return Ok(());
     }
-    let ahead = git.ahead()?;
+    let msg = a.message.clone().unwrap_or_else(git::default_message);
+    let commit = git.commit_all(&msg)?;
+    let ahead = if git.has_remote() { git.ahead()? } else { 0 };
+
+    if pulled == 0 && !res.changed() && commit.is_none() && ahead == 0 {
+        println!("{}", ui::done(&format!("Up to date · {}", res.summary())));
+        return Ok(());
+    }
+    print_link(&res);
+    match commit {
+        Some(st) => {
+            println!(
+                "{}",
+                ui::done(&format!(
+                    "Committed {} (+{} −{})",
+                    ui::count(st.files, "file", "files"),
+                    st.insertions,
+                    st.deletions
+                ))
+            );
+            if ui::verbose() {
+                print!("{}", ui::indent(&git.last_commit_stat()?));
+            }
+        }
+        None if pulled > 0 || res.changed() => println!("{}", ui::done("Nothing to commit")),
+        None => {}
+    }
     if ahead == 0 {
-        println!("  up to date with remote");
         return Ok(());
     }
-    heading(&format!("push ({ahead} commit(s))"));
-    print!("{}", git.outgoing_stat()?);
+    let target = git.push_target().unwrap_or_else(|| "the remote".into());
+    let commits = ui::count(ahead, "commit", "commits");
     let go = if a.yes {
         true
     } else if util::stdin_is_tty() {
-        confirm("Push?", false)?
+        confirm(&format!("Push {commits} to {target}?"), false)?
     } else {
-        println!("  non-interactive; not pushing (use -y)");
+        eprintln!(
+            "{}",
+            ui::warn(&format!(
+                "Not pushing {commits}: no terminal to ask (use -y)"
+            ))
+        );
         false
     };
     if go {
         git.push()?;
+        println!("{}", ui::done(&format!("Pushed to {target}")));
     }
     Ok(())
 }
 
 pub fn cmd_install(app: &App, dry: bool) -> Result<()> {
     if !app.cfg.installs {
-        note("installs = false on this machine; running because you asked");
+        eprintln!(
+            "{}",
+            ui::warn("installs = false on this machine; running because you asked")
+        );
     }
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
@@ -214,71 +265,107 @@ pub fn cmd_install(app: &App, dry: bool) -> Result<()> {
     app.install(&m, &sel, dry)
 }
 
-fn list(v: &[String]) -> String {
-    if v.is_empty() {
-        util::dim("none")
-    } else {
-        v.join(", ")
-    }
-}
-
-pub fn cmd_status(app: &App, verbose: bool) -> Result<()> {
-    let row = |k: &str, v: &str| println!("{} {v}", util::bold(&format!("{k:<9}")));
-    row(
-        "config:",
-        &util::config_path(&app.home).display().to_string(),
-    );
-    row("repo:", &app.repo.display().to_string());
-    row("os:", Os::current().name());
-    row("profiles:", &list(&app.cfg.profiles));
-    row(
-        "mode:",
-        if app.cfg.installs {
-            "links + installs"
-        } else {
-            "links only (installs = false)"
-        },
-    );
+pub fn cmd_status(app: &App) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    row("modules:", &util::green(&list(&sel.modules)));
-    row("installs:", &list(&sel.installs));
-    let scripts: Vec<String> = install::Plan::collect(&m, &sel, &app.repo)
-        .scripts
-        .iter()
-        .map(|p| p.strip_prefix(&app.repo).unwrap_or(p).display().to_string())
-        .collect();
-    row("setup:", &list(&scripts));
-    for o in install::orphan_scripts(&m, &app.repo) {
-        warn_orphan(&o);
+    let git = Git::new(&app.repo);
+    let where_ = if git.is_repo() {
+        let branch = git.branch().unwrap_or_else(|| "detached".into());
+        let sync = match (git.upstream(), git.ahead()?) {
+            (None, _) => "no upstream".to_string(),
+            (Some(_), 0) => "up to date".to_string(),
+            (Some(_), n) => format!("{n} ahead"),
+        };
+        format!("{branch}, {sync}")
+    } else {
+        "not a git repo".into()
+    };
+    println!(
+        "{} · {} · {} {}\n",
+        git::hostname(),
+        Os::current().name(),
+        ui::tilde(&app.repo, &app.home),
+        util::dim(&format!("({where_})"))
+    );
+
+    let row = |k: &str, v: &str| println!("{} {v}", util::dim(&format!("{k:<9}")));
+    row("profiles", &app.cfg.profiles.join(", "));
+    row("modules", &sel.modules.join(", "));
+    if !sel.installs.is_empty() {
+        row("installs", &sel.installs.join(", "));
+    }
+    let plan = install::Plan::collect(&m, &sel, &app.repo);
+    if !plan.scripts.is_empty() {
+        let names: Vec<String> = plan
+            .scripts
+            .iter()
+            .map(|p| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        row("setup", &names.join(", "));
     }
 
     let st = state::State::load(&app.home)?;
     let l = Linker::new(&app.home, &app.repo, &m, &sel.modules);
-    let plan = l.plan(&st)?;
-    let counts = plan.counts();
-    row("links:", &counts.to_string());
-    l.report(&plan, verbose, &mut io::stdout())?;
-    let pending =
-        plan.items.iter().any(|i| i.action != linker::Action::Ok) || !plan.unlinks.is_empty();
-    if pending && !verbose {
-        println!(
-            "{}",
-            util::dim("          `dots status -v` lists each change; `dots link` applies them")
-        );
-    }
-
-    let git = Git::new(&app.repo);
-    if git.is_repo() {
-        let branch = git.branch().unwrap_or_else(|| "(detached)".into());
-        let up = git.upstream().unwrap_or_else(|| "no upstream".into());
-        row("git:", &format!("{branch} → {up}, {} ahead", git.ahead()?));
-        let s = git.status_short()?;
-        if !s.trim().is_empty() {
-            print!("{s}");
-        }
+    let lp = l.plan(&st)?;
+    let counts = lp.counts();
+    let hint = if counts.has_pending() && !ui::verbose() {
+        format!("      {}", util::dim("dots status -v for details"))
     } else {
-        row("git:", "not a git repo");
+        String::new()
+    };
+    row("links", &format!("{}{hint}", counts.pending()));
+    if git.is_repo() {
+        let dirty = git.status_short()?.lines().count();
+        if dirty > 0 {
+            row(
+                "git",
+                &ui::count(dirty, "uncommitted change", "uncommitted changes"),
+            );
+        }
+    }
+    if !app.cfg.installs {
+        row("mode", "links only (installs = false)");
+    }
+    if ui::verbose() {
+        row(
+            "config",
+            &ui::tilde(&util::config_path(&app.home), &app.home),
+        );
+        let pending: Vec<String> = l
+            .pending(&lp)
+            .iter()
+            .map(|(mk, w)| ui::item(*mk, w))
+            .collect();
+        for line in pending {
+            println!("{line}");
+        }
+        for it in lp
+            .items
+            .iter()
+            .filter(|i| i.action == linker::Action::Conflict)
+        {
+            println!(
+                "{}",
+                ui::warn(&format!(
+                    "{} differs from the repo",
+                    ui::tilde(&app.home.join(&it.rel), &app.home)
+                ))
+            );
+        }
+        for e in &lp.errors {
+            println!("{}", ui::fail(e));
+        }
+    }
+    for w in &lp.warnings {
+        eprintln!("{}", ui::warn(w));
+    }
+    for o in install::orphan_scripts(&m, &app.repo) {
+        warn_orphan(&o);
     }
     Ok(())
 }
@@ -309,6 +396,14 @@ pub fn cmd_init(
             bail!("{} already exists and is not empty", repo.display());
         }
         git::clone(url, &repo)?;
+        println!(
+            "{}",
+            ui::done(&format!(
+                "Cloned {} to {}",
+                short_url(url),
+                ui::tilde(&repo, &home)
+            ))
+        );
     } else if !repo.exists() {
         let base = module_dir(&repo, "base");
         fs::create_dir_all(&base)?;
@@ -317,8 +412,11 @@ pub fn cmd_init(
         fs::write(repo.join(MANIFEST), manifest::greenfield_manifest())?;
         fs::write(repo.join("README.md"), manifest::starter_readme())?;
         println!(
-            "created {} (git, {MODULES_DIR}/base/, {MANIFEST}, README.md)",
-            repo.display()
+            "{}",
+            ui::done(&format!(
+                "Created {} (git, {MODULES_DIR}/base, {MANIFEST}, README.md)",
+                ui::tilde(&repo, &home)
+            ))
         );
     } else if !repo.is_dir() {
         bail!("{} exists and is not a directory", repo.display());
@@ -338,11 +436,13 @@ pub fn cmd_init(
         }
         util::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
         println!(
-            "wrote {} with one profile per module: {}",
-            repo.join(MANIFEST).display(),
-            names.join(", ")
+            "{}",
+            ui::done(&format!(
+                "Wrote {MANIFEST} with one profile per module: {}",
+                names.join(", ")
+            ))
         );
-        println!("review it (and `git status`), then run `dots init` again");
+        println!("\nReview it (and `git status`), then run `dots init` again.");
         return Ok(());
     }
 
@@ -354,8 +454,17 @@ pub fn cmd_init(
         flag_profiles.to_vec()
     };
     if interactive && flag_profiles.is_empty() {
-        println!("available profiles: {}", m.profile_names());
-        print!("profiles for this machine [{}]: ", profiles.join(", "));
+        println!(
+            "  {}",
+            util::dim(&format!("available: {}", m.profile_names()))
+        );
+        print!(
+            "{} ",
+            ui::ask(&format!(
+                "Profiles for this machine ({}) ›",
+                profiles.join(", ")
+            ))
+        );
         io::stdout().flush()?;
         let answer = read_line()?;
         if !answer.is_empty() {
@@ -372,10 +481,7 @@ pub fn cmd_init(
     let installs = if no_install {
         false
     } else if interactive {
-        confirm(
-            "Install packages and run setup scripts on this machine?",
-            true,
-        )?
+        confirm("Install packages and run setup scripts?", true)?
     } else {
         true
     };
@@ -390,22 +496,27 @@ pub fn cmd_init(
         repo,
     };
     app.cfg.write(&home)?;
-    println!("wrote {}", cfg_path.display());
 
-    heading("link");
-    app.link(
-        &m,
-        &sel,
-        LinkOpts {
-            dry: false,
-            on_conflict,
-        },
-    )
-    .context("linking failed; the machine config is written, finish with `dots link` then `dots install`")?;
+    let res = app
+        .link(
+            &m,
+            &sel,
+            LinkOpts {
+                dry: false,
+                on_conflict,
+            },
+        )
+        .context("linking failed; the machine config is saved, finish with `dots link` then `dots install`")?;
+    print_link(&res);
     if installs {
-        heading("install");
         app.install(&m, &sel, false)?;
     }
+    println!(
+        "\n{}",
+        util::dim(
+            "Next: `dots` to sync · `dots status` for an overview · `dots config` to change profiles"
+        )
+    );
     Ok(())
 }
 
@@ -420,8 +531,11 @@ fn move_into_modules(repo: &Path, names: &[String]) -> Result<()> {
             fs::rename(repo.join(n), repo.join(&to))
                 .with_context(|| format!("moving {n}/ to {to}/"))?;
         }
-        println!("moved {n}/ → {to}/");
     }
+    println!(
+        "{}",
+        ui::done(&format!("Moved {} into {MODULES_DIR}/", names.join(", ")))
+    );
     Ok(())
 }
 
@@ -452,7 +566,7 @@ pub fn cmd_config() -> Result<()> {
             bail!("{editor} exited with {st}");
         }
     } else {
-        println!("{}", util::dim(&format!("# {}", path.display())));
+        println!("{}", util::dim(&format!("# {}", ui::tilde(&path, &home))));
         print!("{}", fs::read_to_string(&path)?);
     }
     let app = App::load(None)?;
@@ -461,7 +575,7 @@ pub fn cmd_config() -> Result<()> {
         println!("{}", util::dim(&format!("# available profiles: {names}")));
     }
     validate_config(&app)?;
-    println!("{}", util::green("config ok"));
+    println!("{}", ui::done("Config is valid"));
     Ok(())
 }
 
@@ -497,7 +611,7 @@ pub fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
     }
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&path, install::SETUP_TEMPLATE)?;
-    println!("created {}", path.display());
+    println!("{}", ui::done(&format!("Created {SETUP_DIR}/{name}.sh")));
     Ok(())
 }
 
@@ -509,25 +623,32 @@ pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()
     if dir.exists() && !dir.is_dir() {
         bail!("{} exists and is not a folder", dir.display());
     }
-    if !dir.exists() {
+    let created = !dir.exists();
+    if created {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(".gitkeep"), "")?;
-        println!("created {MODULES_DIR}/{name}/");
     }
     util::write_atomic(&path, out.as_bytes())?;
     let p = profile.unwrap_or(name);
-    match profile {
-        Some(_) => println!("added module `{name}` to profile `{p}`"),
-        None => println!("created profile `{p}` with module `{name}`"),
-    }
+    let what = match (created, profile) {
+        (true, Some(_)) => format!("Created {MODULES_DIR}/{name} and added it to profile {p}"),
+        (false, Some(_)) => format!("Added module {name} to profile {p}"),
+        (true, None) => format!("Created {MODULES_DIR}/{name} and profile {p}"),
+        (false, None) => format!("Created profile {p} for {MODULES_DIR}/{name}"),
+    };
+    println!("{}", ui::done(&what));
     if app.cfg.profiles.iter().any(|x| x == p) {
         println!(
-            "active on this machine; put files in {MODULES_DIR}/{name}/ or use `dots add config <path> -m {name}`"
+            "  {}",
+            util::dim(&format!("next: dots add config <path> -m {name}"))
         );
     } else {
-        note(&format!(
-            "profile `{p}` is not used on this machine; add it to `profiles` with `dots config`"
-        ));
+        eprintln!(
+            "{}",
+            ui::warn(&format!(
+                "profile {p} is not used on this machine (add it with `dots config`)"
+            ))
+        );
     }
     Ok(())
 }
@@ -535,28 +656,67 @@ pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()
 pub fn cmd_link(app: &App, opts: LinkOpts) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    app.link(&m, &sel, opts).map(|_| ())
+    let res = app.link(&m, &sel, opts)?;
+    if opts.dry {
+        println!("Dry run · nothing changed");
+        print_link_preview(&res);
+    } else {
+        print_link(&res);
+    }
+    Ok(())
 }
 
 pub fn cmd_unlink(app: &App, dry: bool, copy: bool) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    let n = Linker::new(&app.home, &app.repo, &m, &sel.modules).unlink_all(
-        dry,
-        copy,
-        &mut io::stdout(),
-    )?;
-    let verb = match (dry, copy) {
-        (true, true) => "would replace",
-        (true, false) => "would remove",
-        (false, true) => "replaced",
-        (false, false) => "removed",
+    let done = Linker::new(&app.home, &app.repo, &m, &sel.modules).unlink_all(dry, copy)?;
+    let links = ui::count(done.len(), "link", "links");
+    let msg = match (dry, copy) {
+        (true, true) => format!("Dry run · would replace {links} with copies"),
+        (true, false) => format!("Dry run · would remove {links}"),
+        (false, true) => ui::done(&format!(
+            "Replaced {links} with copies · configs keep working without dots"
+        )),
+        (false, false) => ui::done(&format!("Removed {links}")),
     };
-    let what = if copy {
-        "link(s) with copies"
-    } else {
-        "link(s)"
-    };
-    println!("{verb} {n} {what}");
+    println!("{msg}");
+    if dry || ui::verbose() {
+        let lines: Vec<String> = done.iter().map(|(mk, w)| ui::item(*mk, w)).collect();
+        for l in ui::capped(&lines) {
+            println!("{l}");
+        }
+    }
     Ok(())
+}
+
+/// `emsrdl/dotfiles` for `git@github.com:emsrdl/dotfiles.git` and https URLs;
+/// local paths stay paths.
+fn short_url(url: &str) -> String {
+    if url.starts_with(['/', '.', '~']) {
+        return url.to_string();
+    }
+    let u = url.trim_end_matches('/').trim_end_matches(".git");
+    let parts: Vec<&str> = u.rsplit(['/', ':']).take(2).collect();
+    match parts.as_slice() {
+        [repo, owner] if !owner.is_empty() => format!("{owner}/{repo}"),
+        _ => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_url;
+
+    #[test]
+    fn short_url_forms() {
+        assert_eq!(
+            short_url("git@github.com:emsrdl/dotfiles.git"),
+            "emsrdl/dotfiles"
+        );
+        assert_eq!(
+            short_url("https://github.com/emsrdl/dotfiles"),
+            "emsrdl/dotfiles"
+        );
+        assert_eq!(short_url("/srv/git/dots.git"), "/srv/git/dots.git");
+    }
 }

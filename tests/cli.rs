@@ -58,6 +58,20 @@ impl Env {
         self.cmd(args).output().unwrap()
     }
 
+    fn last_commit(&self) -> String {
+        let o = Command::new("git")
+            .args([
+                "-C",
+                self.repo.to_str().unwrap(),
+                "log",
+                "-1",
+                "--format=%s",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
     fn config_path(&self) -> PathBuf {
         self.home.join(".config/dots/config.toml")
     }
@@ -254,7 +268,7 @@ fn v2_hard_errors_block_all_mutations() {
         out.contains("foreign symlink") && out.contains("provided by both"),
         "{out}"
     );
-    assert!(out.contains("nothing changed"));
+    assert!(out.contains("Nothing changed, 2 problems"), "{out}");
     assert_eq!(snapshot(&e.root), before);
 }
 
@@ -364,10 +378,7 @@ fn v6_links_into_old_layout_are_repointed_to_modules() {
     .unwrap();
     symlink(e.repo.join("base/.zshrc"), e.home.join(".zshrc")).unwrap();
     let out = e.ok(&["link"]);
-    assert!(
-        out.contains("normalize 2") && out.contains("conflicts 0"),
-        "{out}"
-    );
+    assert!(out.contains("Linked 2 files (2 relinked)"), "{out}");
     assert_eq!(
         fs::read_link(e.home.join(".config/tmux/tmux.conf")).unwrap(),
         e.repo.join("modules/base/.config/tmux/tmux.conf")
@@ -388,7 +399,10 @@ fn v7_profile_switch_unlinks_and_prunes() {
 
     e.set_config(&["min"], false);
     let out = e.ok(&["link"]);
-    assert!(out.contains("unlink"), "{out}");
+    assert!(
+        out.contains("1 removed") && out.contains("− ~/.config/deep/er/f"),
+        "{out}"
+    );
     assert!(!e.home.join(".config/deep").exists());
     assert!(e.home.join(".config/keep/mine").exists());
     assert!(is_link(&e.home.join(".zshrc")));
@@ -448,19 +462,20 @@ fn v9_state_files_written_atomically() {
 #[test]
 fn v10_install_dry_dedups_packages() {
     let e = Env::standard();
-    let out = e.ok(&["install", "--dry"]);
+    let out = e.ok(&["install", "--dry", "-v"]);
     assert!(out.contains("running because you asked"), "{out}");
-    if out.contains("bundle --file=-") {
-        assert_eq!(out.matches("brew \"git\"").count(), 1, "{out}");
-        assert_eq!(out.matches("brew \"fish\"").count(), 1, "{out}");
-        assert_eq!(
-            out.contains("cask \"zed\""),
-            cfg!(target_os = "macos"),
-            "{out}"
-        );
-    } else {
-        assert!(out.contains("`brew` not found"), "{out}");
-    }
+    let mac = cfg!(target_os = "macos");
+    let casks = if mac { "1 cask" } else { "0 casks" };
+    assert!(
+        out.contains(&format!("brew    3 packages, {casks}")),
+        "{out}"
+    );
+    let names = out
+        .lines()
+        .find(|l| l.contains("git") && l.contains("bat"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(names.matches("fish").count(), 1, "{out}");
+    assert_eq!(names.contains("cask:zed"), mac, "{out}");
 }
 
 // ------------------------------------------------------------------ V14
@@ -509,7 +524,10 @@ fn v15_profiles_come_from_config_only() {
 
     // no --profile: `when` suggests (min is "always"; never is windows-only)
     let out = e.ok(&["init", "--no-install"]);
-    assert!(out.contains("wrote"), "{out}");
+    assert!(
+        out.contains("Linked 1 file") && out.contains("Next:"),
+        "{out}"
+    );
     let cfg = fs::read_to_string(e.config_path()).unwrap();
     assert!(cfg.contains("profiles = [\"min\"]"), "{cfg}");
     assert!(is_link(&e.home.join(".zshrc")) && !e.home.join(".ext").exists());
@@ -545,14 +563,11 @@ fn v16_setup_script_runs_in_repo_and_is_idempotent() {
     marker_script(&e);
     e.set_config(&["full"], true);
     let out = e.ok(&["install"]);
-    assert!(
-        out.contains("setup/base.sh") && out.contains("applied"),
-        "{out}"
-    );
+    assert!(out.contains("base.sh applied"), "{out}");
     let pwd = fs::read_to_string(e.repo.join("ran")).unwrap();
     assert_eq!(Path::new(pwd.trim()).canonicalize().unwrap(), e.repo);
     let out = e.ok(&["install"]);
-    assert!(out.contains("ok (already set up)"), "{out}");
+    assert!(out.contains("base.sh already set up"), "{out}");
 
     put(
         &e.repo.join("setup/base.sh"),
@@ -609,7 +624,7 @@ fn config_shows_and_validates() {
     assert!(
         out.contains("profiles = [\"full\"]")
             && out.contains("available profiles: full, min, never")
-            && out.contains("config ok"),
+            && out.contains("Config is valid"),
         "{out}"
     );
     e.set_config(&["bogus"], false);
@@ -623,11 +638,11 @@ fn status_counts_by_default_lists_with_verbose() {
     put(&e.repo.join("modules/base/.zshrc"), "z");
     let out = e.ok(&["status"]);
     assert!(
-        out.contains("create 1") && out.contains("status -v") && !out.contains("~/.zshrc"),
+        out.contains("1 to link") && out.contains("status -v") && !out.contains("~/.zshrc"),
         "{out}"
     );
     let out = e.ok(&["status", "-v"]);
-    assert!(out.contains("+ link ~/.zshrc"), "{out}");
+    assert!(out.contains("+ ~/.zshrc"), "{out}");
 }
 
 // ------------------------------------------------------------------ V11
@@ -666,7 +681,7 @@ fn v11_add_refusals_and_happy_path() {
     put(&e.home.join(".gitconfig"), "home");
     put(&e.repo.join("modules/base/.gitconfig"), "repo");
     let out = e.fail(&["add", "config", ".gitconfig", "-m", "base"]);
-    assert!(out.contains("already present"), "{out}");
+    assert!(out.contains("Already present"), "{out}");
 }
 
 // ------------------------------------------------------------------ V18
@@ -703,10 +718,7 @@ fn v18_unlink_copy_materializes_files() {
 
     // switching back is seamless: identical copies heal into links again
     let out = e.ok(&["link"]);
-    assert!(
-        out.contains("heal 2") && out.contains("conflicts 0"),
-        "{out}"
-    );
+    assert!(out.contains("Linked 2 files (2 healed)"), "{out}");
     assert!(is_link(&conf));
 }
 
@@ -717,10 +729,7 @@ fn add_config_keeps_machine_local_files_out_of_the_repo() {
     put(&e.home.join(".config/fish/local.fish"), "set -gx WORK 1");
     put(&e.home.join(".local/bin/tool"), "#!/bin/sh");
     let out = e.ok(&["add", "config", ".config/fish", "-m", "base"]);
-    assert!(
-        out.contains("keeping machine-local ~/.config/fish/local.fish"),
-        "{out}"
-    );
+    assert!(out.contains("kept out: ~/.config/fish/local.fish"), "{out}");
     assert!(is_link(&e.home.join(".config/fish/config.fish")));
     let local = e.home.join(".config/fish/local.fish");
     assert!(!is_link(&local) && fs::read_to_string(&local).unwrap() == "set -gx WORK 1");
@@ -746,7 +755,7 @@ fn add_module_creates_folder_and_extends_profile() {
         &["base"],
     );
     let out = e.ok(&["add", "module", "work", "--profile", "full"]);
-    assert!(out.contains("active on this machine"), "{out}");
+    assert!(out.contains("next: dots add config"), "{out}");
     assert!(e.repo.join("modules/work/.gitkeep").is_file());
     let m = e.manifest();
     assert!(
@@ -765,7 +774,7 @@ fn add_module_creates_folder_and_extends_profile() {
     let out = e.fail(&["add", "module", "work", "--profile", "full"]);
     assert!(out.contains("already has module"), "{out}");
     let out = e.fail(&["add", "module", "x", "--profile", "nope"]);
-    assert!(out.contains("unknown profile `nope`"), "{out}");
+    assert!(out.contains("Unknown profile `nope`"), "{out}");
     assert_eq!(snapshot(&e.root), before);
 }
 
@@ -776,7 +785,7 @@ fn init_explains_flat_repos() {
     put(&e.repo.join(".config/fish/config.fish"), "f");
     let out = e.fail(&["init"]);
     assert!(
-        out.contains("no module folders") && out.contains("git -C"),
+        out.contains("No module folders") && out.contains("git -C"),
         "{out}"
     );
     assert!(!e.repo.join("dots.toml").exists() && !e.config_path().exists());
@@ -796,7 +805,8 @@ fn greenfield_init_then_sync_commits() {
     );
     assert!(e.repo.join("README.md").exists());
     let out = e.ok(&["-m", "first"]);
-    assert!(out.contains("committed: first"), "{out}");
+    assert!(out.contains("Committed 3 files"), "{out}");
+    assert_eq!(e.last_commit(), "first");
     assert!(!e.home.join(".gitkeep").exists());
 }
 
@@ -815,13 +825,21 @@ fn sync_pushes_and_second_machine_clones() {
         &["remote", "add", "origin", bare.to_str().unwrap()],
     );
     let out = a.ok(&["-y"]);
-    assert!(out.contains("committed: update: "), "{out}");
+    assert!(
+        out.contains("Committed") && out.contains("Pushed to origin/main"),
+        "{out}"
+    );
+    assert!(
+        a.last_commit().starts_with("update: "),
+        "{}",
+        a.last_commit()
+    );
     assert!(is_link(&a.home.join(".zshrc")));
 
     // non-interactive without -y: commits but does not push
     put(&a.repo.join("modules/base/.vimrc"), "v");
     let out = a.ok(&[]);
-    assert!(out.contains("not pushing"), "{out}");
+    assert!(out.contains("Not pushing 1 commit"), "{out}");
     a.ok(&["-y"]);
 
     let b = Env::new();
@@ -847,7 +865,7 @@ fn init_infers_manifest_for_existing_dir() {
     e.git(&e.repo, &["commit", "-qm", "stow layout"]);
     let out = e.ok(&["init"]);
     assert!(
-        out.contains("base, linux-arch, mac") && out.contains("moved base/ → modules/base/"),
+        out.contains("Moved base, linux-arch, mac into modules/"),
         "{out}"
     );
     assert!(!e.config_path().exists());
@@ -880,7 +898,7 @@ fn init_conflict_hint_is_actionable() {
     put(&e.home.join(".gitconfig"), "from gh auth login\n");
     let out = e.fail(&["init", "--no-install"]);
     assert!(
-        out.contains("no profiles selected") && out.contains("available: full"),
+        out.contains("No profiles selected") && out.contains("available: full"),
         "{out}"
     );
     assert!(!e.config_path().exists());

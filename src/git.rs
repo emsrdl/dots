@@ -18,18 +18,43 @@ fn check(out: Output, what: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// `git clone <url> <dir>` with progress on the terminal.
+/// `git clone <url> <dir>`: quiet unless `-v` (prompts still reach the terminal).
 pub fn clone(url: &str, dir: &Path) -> Result<()> {
-    let st = Command::new("git")
-        .arg("clone")
-        .arg(url)
-        .arg(dir)
-        .status()
-        .context("running git (is it installed?)")?;
-    if !st.success() {
-        bail!("git clone {url} failed ({st})");
+    let mut c = Command::new("git");
+    c.arg("clone").arg(url).arg(dir);
+    if crate::ui::verbose() {
+        let st = c.status().context("running git (is it installed?)")?;
+        if !st.success() {
+            bail!("git clone {url} failed ({st})");
+        }
+        return Ok(());
     }
-    Ok(())
+    let out = c.output().context("running git (is it installed?)")?;
+    check(out, &format!("clone {url}")).map(|_| ())
+}
+
+/// Files changed, insertions, deletions of a commit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stat {
+    pub files: usize,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+/// Parse ` 3 files changed, 10 insertions(+), 2 deletions(-)`.
+fn parse_shortstat(s: &str) -> Stat {
+    let mut st = Stat::default();
+    for part in s.split(',') {
+        let mut it = part.split_whitespace();
+        let n: usize = it.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        match it.next().unwrap_or("") {
+            w if w.starts_with("file") => st.files = n,
+            w if w.starts_with("insertion") => st.insertions = n,
+            w if w.starts_with("deletion") => st.deletions = n,
+            _ => {}
+        }
+    }
+    st
 }
 
 /// Short host name for default commit messages.
@@ -77,8 +102,11 @@ impl Git {
         check(out, &args.join(" "))
     }
 
-    /// Inherit stdio (progress, prompts, hooks visible); error on failure.
+    /// Quiet (output only in the error) unless `-v`, then inherit stdio.
     fn run(&self, args: &[&str]) -> Result<()> {
+        if !crate::ui::verbose() {
+            return self.read(args).map(|_| ());
+        }
         let st = self
             .cmd()
             .args(args)
@@ -142,13 +170,28 @@ impl Git {
             .map(|s| s.trim().to_string())
     }
 
-    /// `git pull --autostash`. Returns false (skipped) without an upstream.
-    pub fn pull(&self) -> Result<bool> {
+    fn head(&self) -> Option<String> {
+        self.read(&["rev-parse", "-q", "--verify", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+    }
+
+    /// `git pull --autostash`: number of new commits, `None` without an upstream.
+    pub fn pull(&self) -> Result<Option<usize>> {
         if self.upstream().is_none() {
-            return Ok(false);
+            return Ok(None);
         }
+        let before = self.head();
         self.run(&["pull", "--autostash"])?;
-        Ok(true)
+        let n = match (before, self.head()) {
+            (Some(b), Some(a)) if a != b => self
+                .read(&["rev-list", "--count", &format!("{b}..{a}")])?
+                .trim()
+                .parse()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        Ok(Some(n))
     }
 
     /// `git status --short` output (empty = clean).
@@ -156,14 +199,15 @@ impl Git {
         self.read(&["status", "--short"])
     }
 
-    /// `git add -A && git commit -m <msg>`; false if there was nothing to commit.
-    pub fn commit_all(&self, msg: &str) -> Result<bool> {
+    /// `git add -A && git commit -m <msg>`; `None` if there was nothing to commit.
+    pub fn commit_all(&self, msg: &str) -> Result<Option<Stat>> {
         self.read(&["add", "-A"])?;
         if self.ok(&["diff", "--cached", "--quiet"]) && self.has_commits() {
-            return Ok(false);
+            return Ok(None);
         }
+        let stat = parse_shortstat(&self.read(&["diff", "--cached", "--shortstat"])?);
         self.run(&["commit", "-q", "-m", msg])?;
-        Ok(true)
+        Ok(Some(stat))
     }
 
     /// Commits not yet on the upstream (all commits if no upstream yet).
@@ -181,12 +225,22 @@ impl Git {
             .parse()?)
     }
 
-    /// `--stat` of what a push would send.
-    pub fn outgoing_stat(&self) -> Result<String> {
-        match self.upstream() {
-            Some(u) => self.read(&["diff", "--stat", &format!("{u}..HEAD")]),
-            None => self.read(&["show", "--stat", "--format=", "HEAD"]),
+    /// `--stat` of the last commit (for `-v`).
+    pub fn last_commit_stat(&self) -> Result<String> {
+        self.read(&["show", "--stat", "--format=", "HEAD"])
+    }
+
+    /// Where a push goes, e.g. `origin/main` (`None` without a remote).
+    pub fn push_target(&self) -> Option<String> {
+        if let Some(u) = self.upstream() {
+            return Some(u);
         }
+        let remotes = self.remotes().ok()?;
+        let remote = remotes
+            .iter()
+            .find(|r| *r == "origin")
+            .or(remotes.first())?;
+        Some(format!("{remote}/{}", self.branch()?))
     }
 
     /// Push; sets upstream on first push. Returns false if no remote.
@@ -228,12 +282,13 @@ mod tests {
         assert!(g.is_repo());
         assert_eq!(g.branch().as_deref(), Some("main"));
         assert!(!g.has_remote());
-        assert!(!g.pull().unwrap(), "pull skipped without upstream");
+        assert_eq!(g.pull().unwrap(), None, "pull skipped without upstream");
         std::fs::write(tmp.path().join("f"), "1").unwrap();
         assert!(!g.status_short().unwrap().is_empty());
-        assert!(g.commit_all("first").unwrap());
+        let st = g.commit_all("first").unwrap().unwrap();
+        assert_eq!((st.files, st.insertions), (1, 1));
         assert!(g.status_short().unwrap().is_empty());
-        assert!(!g.commit_all("noop").unwrap());
+        assert!(g.commit_all("noop").unwrap().is_none());
         assert!(!g.push().unwrap(), "push skipped without remote");
     }
 
@@ -254,7 +309,7 @@ mod tests {
         std::fs::write(work.join("a"), "1").unwrap();
         g.commit_all("a").unwrap();
         assert_eq!(g.ahead().unwrap(), 1);
-        assert!(g.outgoing_stat().unwrap().contains('a'));
+        assert!(g.last_commit_stat().unwrap().contains('a'));
         assert!(g.push().unwrap());
         assert_eq!(g.upstream().as_deref(), Some("origin/main"));
         assert_eq!(g.ahead().unwrap(), 0);
@@ -268,12 +323,20 @@ mod tests {
         g.commit_all("b").unwrap();
         g.push().unwrap();
         std::fs::write(other.join("a"), "local edit").unwrap();
-        assert!(o.pull().unwrap());
+        assert_eq!(o.pull().unwrap(), Some(1));
         assert!(other.join("b").exists());
         assert_eq!(
             std::fs::read_to_string(other.join("a")).unwrap(),
             "local edit"
         );
+    }
+
+    #[test]
+    fn shortstat_parsing() {
+        let s = parse_shortstat(" 37 files changed, 72 insertions(+), 111 deletions(-)\n");
+        assert_eq!((s.files, s.insertions, s.deletions), (37, 72, 111));
+        let s = parse_shortstat(" 1 file changed, 1 deletion(-)");
+        assert_eq!((s.files, s.insertions, s.deletions), (1, 0, 1));
     }
 
     #[test]

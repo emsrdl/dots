@@ -3,10 +3,12 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 
 use crate::manifest::{Manifest, SETUP_DIR, Selection};
+use crate::ui;
 use crate::util::{self, Os};
 
 /// Deduplicated (first occurrence wins, profile order kept) install plan.
@@ -111,14 +113,15 @@ impl Step {
 
 /// Executes steps; injectable so tests never touch real package managers.
 pub trait Runner {
-    /// Exit code (`-1` if killed by a signal).
-    fn run(&mut self, step: &Step) -> Result<i32>;
+    /// Exit code (`-1` if killed by a signal) and, when `quiet`, the captured
+    /// stdout + stderr (shown only on failure).
+    fn run(&mut self, step: &Step, quiet: bool) -> Result<(i32, String)>;
 }
 
 pub struct RealRunner;
 
 impl Runner for RealRunner {
-    fn run(&mut self, step: &Step) -> Result<i32> {
+    fn run(&mut self, step: &Step, quiet: bool) -> Result<(i32, String)> {
         let mut cmd = Command::new(&step.prog);
         cmd.args(&step.args).envs(step.env.iter().cloned());
         if let Some(cwd) = &step.cwd {
@@ -127,6 +130,10 @@ impl Runner for RealRunner {
         if step.stdin.is_some() {
             cmd.stdin(Stdio::piped());
         }
+        if quiet {
+            // sudo still prompts on the terminal (/dev/tty), not on stdout.
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
         let mut child = cmd
             .spawn()
             .with_context(|| format!("starting {}", step.prog.display()))?;
@@ -134,7 +141,13 @@ impl Runner for RealRunner {
             let mut stdin = child.stdin.take().context("no stdin")?;
             stdin.write_all(input.as_bytes())?;
         }
-        Ok(child.wait()?.code().unwrap_or(-1))
+        let out = child.wait_with_output()?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Ok((out.status.code().unwrap_or(-1), text))
     }
 }
 
@@ -237,10 +250,11 @@ fn setup_step(script: &Path, repo: &Path, os: Os) -> Step {
     s
 }
 
+/// Result word for a setup script exit code (see `SETUP_DRIVER`).
 fn setup_outcome(code: i32) -> std::result::Result<&'static str, String> {
     match code {
         0 => Ok("applied"),
-        10 => Ok("ok (already set up)"),
+        10 => Ok("already set up"),
         11 => Err("apply failed".into()),
         12 => Err("check still fails after apply".into()),
         13 => Err("script failed to load".into()),
@@ -249,76 +263,149 @@ fn setup_outcome(code: i32) -> std::result::Result<&'static str, String> {
     }
 }
 
+/// Last lines of a failed tool's output, indented under its result line.
+fn tail(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let start = lines.len().saturating_sub(15);
+    ui::indent(&lines[start..].join("\n"))
+}
+
+/// `brew      ` — tool names line up in a column.
+fn label(tool: &str) -> String {
+    format!("{tool:<8}")
+}
+
 struct Exec<'a> {
     runner: &'a mut dyn Runner,
     out: &'a mut dyn Write,
-    dry: bool,
     failed: Vec<String>,
 }
 
 impl Exec<'_> {
-    fn heading(&mut self, s: &str) -> Result<()> {
-        writeln!(self.out, "{} {s}", util::cyan("==>"))?;
+    fn line(&mut self, s: &str) -> Result<()> {
+        writeln!(self.out, "{s}")?;
         Ok(self.out.flush()?)
     }
 
-    fn note(&mut self, s: &str) -> Result<()> {
-        Ok(writeln!(self.out, "{} {s}", util::yellow("note:"))?)
-    }
-
-    /// Run one step; in dry mode only print it. Returns success.
-    fn step(&mut self, s: &Step) -> Result<bool> {
-        if self.dry {
-            writeln!(self.out, "  {} {}", util::dim("would run:"), s.display())?;
-            if let Some(input) = &s.stdin {
-                for l in input.lines() {
-                    writeln!(self.out, "      {l}")?;
-                }
-            }
-            return Ok(true);
-        }
-        match self.runner.run(s) {
-            Ok(0) => Ok(true),
-            Ok(c) => {
-                writeln!(
-                    self.out,
-                    "{} {} (exit {c})",
-                    util::red("failed:"),
-                    s.display()
-                )?;
-                Ok(false)
-            }
-            Err(e) => {
-                writeln!(self.out, "{} {}: {e:#}", util::red("failed:"), s.display())?;
-                Ok(false)
-            }
+    /// Run quietly unless `-v`; on failure show the tool's output.
+    fn step(&mut self, s: &Step) -> Result<std::result::Result<(), String>> {
+        let quiet = !ui::verbose();
+        match self.runner.run(s, quiet) {
+            Ok((0, _)) => Ok(Ok(())),
+            Ok((c, output)) => Ok(Err(format!(
+                "{}{}",
+                util::dim(&format!("  {} (exit {c})\n", s.display())),
+                tail(&output)
+            ))),
+            Err(e) => Ok(Err(format!("  {e:#}\n"))),
         }
     }
 
     /// All packages in one call; on failure retry one by one (V10).
-    fn batch(&mut self, label: &str, base: Step, pkgs: &[String]) -> Result<()> {
+    fn batch(&mut self, tool: &str, base: Step, pkgs: &[String]) -> Result<()> {
         if pkgs.is_empty() {
             return Ok(());
         }
-        self.heading(&format!("{label} ({})", pkgs.len()))?;
-        if self.step(&base.with(pkgs))? {
-            return Ok(());
+        let t = Instant::now();
+        let what = ui::count(pkgs.len(), "package", "packages");
+        if self.step(&base.with(pkgs))?.is_ok() {
+            return self.line(&ui::done(&format!("{}{what}{}", label(tool), timing(t))));
         }
-        if pkgs.len() > 1 {
-            self.note(&format!("{label} batch failed; retrying one by one"))?;
-            for p in pkgs {
-                if !self.step(&base.with(std::slice::from_ref(p)))? {
-                    self.failed.push(format!("{label} {p}"));
-                }
+        let mut bad = Vec::new();
+        let mut detail = String::new();
+        for p in pkgs {
+            if let Err(d) = self.step(&base.with(std::slice::from_ref(p)))? {
+                bad.push(p.clone());
+                detail.push_str(&d);
             }
-        } else {
-            self.failed.push(format!("{label} {}", pkgs[0]));
         }
+        if bad.is_empty() {
+            return self.line(&ui::done(&format!("{}{what}{}", label(tool), timing(t))));
+        }
+        self.line(&ui::warn(&format!(
+            "{}{} of {} installed, failed: {}{}",
+            label(tool),
+            pkgs.len() - bad.len(),
+            pkgs.len(),
+            bad.join(", "),
+            timing(t)
+        )))?;
+        write!(self.out, "{detail}")?;
+        self.failed
+            .extend(bad.iter().map(|p| format!("{tool} {p}")));
         Ok(())
     }
 }
 
-/// Run (or with `dry`, print) packages, then setup scripts. Failures never
+/// `"  12s"` for slow steps, nothing otherwise.
+fn timing(t: Instant) -> String {
+    match ui::elapsed(t.elapsed()) {
+        e if e.is_empty() => e,
+        e => format!("  {}", util::dim(&e)),
+    }
+}
+
+fn script_name(script: &Path, repo: &Path) -> String {
+    script
+        .strip_prefix(repo.join(SETUP_DIR))
+        .unwrap_or(script)
+        .display()
+        .to_string()
+}
+
+/// What `run` would do, one line per tool (`-v`: package names too).
+fn preview(plan: &Plan, env: &Env, repo: &Path, out: &mut dyn Write) -> Result<()> {
+    let casks: &[String] = if env.os == Os::Mac { &plan.cask } else { &[] };
+    let mut rows: Vec<(String, String, Vec<String>)> = Vec::new();
+    if !plan.brew.is_empty() || !casks.is_empty() {
+        let mut names = plan.brew.clone();
+        names.extend(casks.iter().map(|c| format!("cask:{c}")));
+        rows.push((
+            "brew".into(),
+            format!(
+                "{}, {}",
+                ui::count(plan.brew.len(), "package", "packages"),
+                ui::count(casks.len(), "cask", "casks")
+            ),
+            names,
+        ));
+    }
+    for (tool, pkgs) in [
+        ("pacman", &plan.pacman),
+        ("apt", &plan.apt),
+        ("mise", &plan.mise),
+    ] {
+        if !pkgs.is_empty() {
+            rows.push((
+                tool.into(),
+                ui::count(pkgs.len(), "package", "packages"),
+                pkgs.clone(),
+            ));
+        }
+    }
+    for (tool, what, names) in rows {
+        writeln!(out, "  {}{what}", label(&tool))?;
+        if ui::verbose() {
+            writeln!(
+                out,
+                "  {}",
+                util::dim(&format!("        {}", names.join(" ")))
+            )?;
+        }
+    }
+    for s in &plan.scripts {
+        writeln!(
+            out,
+            "  {}{} {}",
+            label("setup"),
+            script_name(s, repo),
+            util::dim("(check → apply → check)")
+        )?;
+    }
+    Ok(())
+}
+
+/// Run (or with `dry`, preview) packages, then setup scripts. Failures never
 /// stop later steps; an error summarising them is returned at the end.
 pub fn run(
     plan: &Plan,
@@ -329,13 +416,16 @@ pub fn run(
     out: &mut dyn Write,
 ) -> Result<()> {
     if plan.is_empty() {
-        writeln!(out, "nothing to install")?;
+        writeln!(out, "{}", ui::done("Nothing to install"))?;
         return Ok(());
+    }
+    if dry {
+        writeln!(out, "Dry run · nothing installed")?;
+        return preview(plan, env, repo, out);
     }
     let mut x = Exec {
         runner,
         out,
-        dry,
         failed: Vec::new(),
     };
 
@@ -343,28 +433,40 @@ pub fn run(
         &plan.cask
     } else {
         if !plan.cask.is_empty() {
-            x.note(&format!(
-                "skipping {} cask(s): casks are macOS-only",
-                plan.cask.len()
-            ))?;
+            x.line(&util::dim(&format!(
+                "  skipped {} (macOS only)",
+                ui::count(plan.cask.len(), "cask", "casks")
+            )))?;
         }
         &[]
     };
     if !plan.brew.is_empty() || !casks.is_empty() {
         match (env.find)("brew") {
             Some(brew) => {
-                x.heading(&format!(
-                    "brew ({} formulae, {} casks)",
-                    plan.brew.len(),
-                    casks.len()
-                ))?;
+                let t = Instant::now();
                 let mut s = Step::new(brew, &["bundle", "--file=-"]);
                 s.stdin = Some(brewfile(&plan.brew, casks));
-                if !x.step(&s)? {
-                    x.failed.push("brew bundle".into());
+                let what = format!(
+                    "{}, {}",
+                    ui::count(plan.brew.len(), "package", "packages"),
+                    ui::count(casks.len(), "cask", "casks")
+                );
+                match x.step(&s)? {
+                    Ok(()) => {
+                        x.line(&ui::done(&format!("{}{what}{}", label("brew"), timing(t))))?
+                    }
+                    Err(d) => {
+                        x.line(&ui::fail(&format!(
+                            "{}{what} failed{}",
+                            label("brew"),
+                            timing(t)
+                        )))?;
+                        write!(x.out, "{d}")?;
+                        x.failed.push("brew bundle".into());
+                    }
                 }
             }
-            None => x.note("skipping brew packages: `brew` not found")?,
+            None => x.line(&ui::warn("skipped brew packages: `brew` not found"))?,
         }
     }
 
@@ -374,7 +476,7 @@ pub fn run(
                 let base = env.privileged(p, &["-S", "--noconfirm", "--needed"]);
                 x.batch("pacman", base, &plan.pacman)?;
             }
-            None => x.note("skipping pacman packages: `pacman` not found")?,
+            None => x.line(&ui::warn("skipped pacman packages: `pacman` not found"))?,
         }
     }
 
@@ -384,15 +486,16 @@ pub fn run(
                 let noninteractive = ("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string());
                 let mut update = env.privileged(p.clone(), &["update"]);
                 update.env.push(noninteractive.clone());
-                x.heading("apt-get update")?;
-                if !x.step(&update)? {
-                    x.note("apt-get update failed; installing from possibly stale lists")?;
+                if x.step(&update)?.is_err() {
+                    x.line(&ui::warn(
+                        "apt-get update failed; installing from cached package lists",
+                    ))?;
                 }
                 let mut base = env.privileged(p, &["install", "-y"]);
                 base.env.push(noninteractive);
                 x.batch("apt", base, &plan.apt)?;
             }
-            None => x.note("skipping apt packages: `apt-get` not found")?,
+            None => x.line(&ui::warn("skipped apt packages: `apt-get` not found"))?,
         }
     }
 
@@ -402,44 +505,42 @@ pub fn run(
                 let base = Step::new(m, &["use", "--global", "--yes"]);
                 x.batch("mise", base, &plan.mise)?;
             }
-            None => x.note(
-                "skipping mise tools: `mise` not found (install: curl https://mise.run | sh)",
-            )?,
+            None => x.line(&ui::warn(
+                "skipped mise tools: `mise` not found (install: curl https://mise.run | sh)",
+            ))?,
         }
     }
 
     for script in &plan.scripts {
-        let name = script
-            .strip_prefix(repo)
-            .unwrap_or(script)
-            .display()
-            .to_string();
-        x.heading(&name)?;
-        if dry {
-            writeln!(x.out, "  {} check → apply → check", util::dim("would run:"))?;
-            continue;
-        }
-        let code = match x.runner.run(&setup_step(script, repo, env.os)) {
-            Ok(c) => c,
+        let name = script_name(script, repo);
+        let t = Instant::now();
+        // Scripts keep the terminal: they may prompt (chsh, installers).
+        let res = x.runner.run(&setup_step(script, repo, env.os), false);
+        let code = match res {
+            Ok((c, _)) => c,
             Err(e) => {
-                writeln!(x.out, "{} {name}: {e:#}", util::red("failed:"))?;
-                x.failed.push(name);
+                x.line(&ui::fail(&format!("{}{name}: {e:#}", label("setup"))))?;
+                x.failed.push(format!("setup/{name}"));
                 continue;
             }
         };
         match setup_outcome(code) {
-            Ok(msg) => writeln!(x.out, "  {}", util::green(msg))?,
+            Ok(msg) => x.line(&ui::done(&format!(
+                "{}{name} {msg}{}",
+                label("setup"),
+                timing(t)
+            )))?,
             Err(msg) => {
-                writeln!(x.out, "  {} {msg}", util::red("failed:"))?;
-                x.failed.push(name);
+                x.line(&ui::fail(&format!("{}{name}: {msg}", label("setup"))))?;
+                x.failed.push(format!("setup/{name}"));
             }
         }
     }
 
     if !x.failed.is_empty() {
         bail!(
-            "{} install step(s) failed: {}",
-            x.failed.len(),
+            "{} failed: {}",
+            ui::count(x.failed.len(), "install step", "install steps"),
             x.failed.join(", ")
         );
     }
@@ -483,16 +584,17 @@ pacman = ["ghostty"]
     }
 
     impl Runner for Fake {
-        fn run(&mut self, step: &Step) -> Result<i32> {
+        fn run(&mut self, step: &Step, _quiet: bool) -> Result<(i32, String)> {
             self.ran.push(step.clone());
             let d = step.display();
             let script = step.args.last().cloned().unwrap_or_default();
-            Ok(self
+            let code = self
                 .codes
                 .iter()
                 .find(|(k, _)| *k == &d || script.ends_with(k.as_str()))
                 .map(|(_, c)| *c)
-                .unwrap_or(0))
+                .unwrap_or(0);
+            Ok((code, String::new()))
         }
     }
 
@@ -534,7 +636,7 @@ pacman = ["ghostty"]
             Some("brew \"git\"\nbrew \"fish\"\nbrew \"bat\"\ncask \"ghostty\"\ncask \"zed\"\n")
         );
         for m in ["pacman", "apt", "mise"] {
-            assert!(out.contains(&format!("skipping {m}")), "{out}");
+            assert!(out.contains(&format!("skipped {m}")), "{out}");
         }
     }
 
@@ -555,8 +657,11 @@ pacman = ["ghostty"]
             .insert("sudo /usr/bin/pacman -S --noconfirm --needed bat".into(), 1);
         let (r, out) = run_with(&env, &p, &mut f, false);
         let e = r.unwrap_err().to_string();
-        assert!(e.contains("1 install step(s) failed: pacman bat"), "{e}");
-        assert!(out.contains("skipping 2 cask(s)"), "{out}");
+        assert!(e.contains("1 install step failed: pacman bat"), "{e}");
+        assert!(
+            out.contains("skipped 2 casks") && out.contains("2 of 3 installed, failed: bat"),
+            "{out}"
+        );
         let shown: Vec<String> = f.ran.iter().map(Step::display).collect();
         assert_eq!(
             shown,
@@ -591,7 +696,7 @@ pacman = ["ghostty"]
         r.unwrap();
         assert!(f.ran.is_empty());
         assert!(
-            out.contains("would run: pacman -S") && out.contains("check → apply"),
+            out.contains("Dry run") && out.contains("pacman") && out.contains("check → apply"),
             "{out}"
         );
     }
@@ -640,7 +745,7 @@ pacman = ["ghostty"]
         let (r, out, _) = script_result("check() { true; }\napply() { touch applied; }");
         r.unwrap();
         assert!(
-            out.contains("ok (already set up)") && !out.contains("[A]"),
+            out.contains("already set up") && !out.contains("[A]"),
             "{out}"
         );
 
