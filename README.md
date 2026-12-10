@@ -70,7 +70,7 @@ mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfu
 mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
 ```
 
-The bash line needs the `bash-completion` package; without it, add `source <(dots completions bash)` to `~/.bashrc`.
+The bash line needs the `bash-completion` package; without it, add `eval "$(dots completions bash)"` to `~/.bashrc`.
 
 ### Updating
 
