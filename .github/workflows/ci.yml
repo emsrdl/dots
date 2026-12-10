@@ -39,3 +39,10 @@ jobs:
           done > /tmp/sums
           .github/scripts/formula.sh "$v" /tmp/sums > /tmp/dots.rb
           ruby -c /tmp/dots.rb
+      - name: install.sh lints
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh
+      - name: install.sh installs the latest release
+        run: |
+          DOTS_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/dots" --version

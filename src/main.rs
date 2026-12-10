@@ -6,6 +6,7 @@ mod linker;
 mod manifest;
 mod state;
 mod ui;
+mod update;
 mod util;
 
 use std::path::PathBuf;
@@ -88,6 +89,8 @@ enum Cmd {
     },
     /// Edit this machine's config (~/.config/dots/config.toml) in $EDITOR
     Config,
+    /// Update dots to the latest release (Homebrew: `brew upgrade dots`)
+    SelfUpdate,
 }
 
 #[derive(Subcommand)]
@@ -189,6 +192,7 @@ fn run() -> Result<()> {
             on_conflict.into(),
         ),
         Cmd::Config => cmd_config(),
+        Cmd::SelfUpdate => update::self_update(),
         Cmd::Install { dry } => cmd_install(&App::load(dir)?, dry.dry),
         Cmd::Link { dry, on_conflict } => cmd_link(
             &App::load(dir)?,
