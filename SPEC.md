@@ -4,7 +4,7 @@
 Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
-- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `toml_edit` (comment-preserving edits for `add module`), `globset`, `anyhow`; `tempfile` dev-only). Diffs come from system `git diff --no-index`.
+- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `globset`, `anyhow`; `tempfile` dev-only). Diffs come from system `git diff --no-index`.
 - Targets: macOS (`arm64`), Linux (`x86_64`, `arm64`).
 - Git operations via system `git` binary (`std::process::Command`), never `libgit2`/`git2` (preserves SSH agent, `gh` credential helper, `--autostash`, clean cross-compile).
 - Default dotfiles repo dir: `~/.files` (overridable via `--dir` or machine config).
@@ -58,7 +58,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
 - `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
+- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited as text (comments/layout kept); the edit only counts if the result parses to exactly the old manifest plus the module, otherwise nothing is written and dots says what to add by hand. Atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
 - `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list each profile's modules/installs and `when` (● = this machine), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
@@ -143,6 +143,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
 | T42 | x | Structure: `src/commands/` one file per intent, `src/linker/add.rs` for `dots add config`; public items limited to what other modules use; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
 | T43 | x | Lean pass: diffs via `git diff --no-index` (drop `similar`), update check without lock file, `Selection::units` inlined; §C deps corrected | V5, V21 |
+| T44 | x | Drop `toml_edit`: `add module` edits `dots.toml` as text, verified by re-parsing | I.cli, V14 |
 
 ## §B
 | id | date | cause | fix |

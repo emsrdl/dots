@@ -412,9 +412,9 @@ impl Manifest {
 }
 
 /// `dots.toml` text with `module` appended to `profile`'s modules, or to a new
-/// profile named after the module. Comments and layout are kept.
+/// profile named after the module. A plain text edit keeps comments and layout;
+/// it only counts if the result parses to exactly the old manifest plus `module`.
 pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<String> {
-    use toml_edit::{Array, DocumentMut, Item, Table, value};
     let m = Manifest::parse(src)?;
     if !valid_name(module) {
         bail!("invalid module name `{module}` (use letters, digits, `-`, `_`)");
@@ -422,48 +422,116 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
     if m.installs.contains_key(module) {
         bail!("`{module}` is already an install");
     }
-    let mut doc: DocumentMut = src.parse()?;
-    let profiles = doc
-        .entry("profiles")
-        .or_insert_with(|| {
-            let mut t = Table::new();
-            t.set_implicit(true);
-            Item::Table(t)
-        })
-        .as_table_like_mut()
-        .context("`profiles` must be a table")?;
-    match profile {
+    let mut want = m.clone();
+    let (out, p) = match profile {
         Some(p) => {
-            let t = profiles
-                .get_mut(p)
-                .and_then(Item::as_table_like_mut)
-                .with_context(|| {
-                    format!("unknown profile `{p}`; available: {}", m.profile_names())
-                })?;
-            if t.get("modules").is_none() {
-                t.insert("modules", value(Array::new()));
-            }
-            let arr = t
-                .get_mut("modules")
-                .and_then(Item::as_array_mut)
-                .context("`modules` must be a list")?;
-            if arr.iter().any(|v| v.as_str() == Some(module)) {
+            let prof = want.profiles.get_mut(p).with_context(|| {
+                format!("unknown profile `{p}`; available: {}", m.profile_names())
+            })?;
+            if prof.modules.iter().any(|x| x == module) {
                 bail!("profile `{p}` already has module `{module}`");
             }
-            arr.push(module);
+            prof.modules.push(module.into());
+            (append_to_profile(src, p, module), p)
         }
         None => {
-            if profiles.contains_key(module) {
+            if m.profiles.contains_key(module) {
                 bail!("profile `{module}` already exists; use --profile {module}");
             }
-            let mut t = Table::new();
-            t.insert("modules", value(Array::from_iter([module])));
-            profiles.insert(module, Item::Table(t));
+            want.profiles.insert(
+                module.into(),
+                Profile {
+                    modules: vec![module.into()],
+                    ..Profile::default()
+                },
+            );
+            let gap = match src {
+                "" => "",
+                s if s.ends_with("\n\n") => "",
+                s if s.ends_with('\n') => "\n",
+                _ => "\n\n",
+            };
+            let block = format!("[profiles.{module}]\nmodules = [\"{module}\"]\n");
+            (Some(format!("{src}{gap}{block}")), module)
         }
+    };
+    match out {
+        Some(out) if Manifest::parse(&out).ok().as_ref() == Some(&want) => Ok(out),
+        _ => bail!(
+            "could not edit {MANIFEST} automatically; add \"{module}\" to the modules of [profiles.{p}] by hand"
+        ),
     }
-    let out = doc.to_string();
-    Manifest::parse(&out).context("edited dots.toml would be invalid")?;
-    Ok(out)
+}
+
+/// `src` with `module` appended to the `modules` list of `[profiles.<p>]`
+/// (the key is added if missing). `None` if the profile is not a plain table.
+fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
+    let is_header = |line: &str| {
+        let t = line.split('#').next().unwrap_or("").trim();
+        let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) else {
+            return false;
+        };
+        let key: Vec<&str> = inner
+            .split('.')
+            .map(|k| k.trim().trim_matches('"'))
+            .collect();
+        key == ["profiles", p]
+    };
+    let mut at = 0;
+    let mut lines = src.split_inclusive('\n');
+    let header_end = loop {
+        let line = lines.next()?;
+        at += line.len();
+        if is_header(line) {
+            break at;
+        }
+    };
+    // The profile's body runs to the next table header.
+    let mut body_end = header_end;
+    let mut key = None;
+    for line in lines {
+        let t = line.trim_start();
+        if t.starts_with('[') {
+            break;
+        }
+        if key.is_none()
+            && t.strip_prefix("modules")
+                .is_some_and(|r| r.trim_start().starts_with('='))
+        {
+            key = Some(body_end);
+        }
+        body_end += line.len();
+    }
+    let item = format!("\"{module}\"");
+    let Some(key) = key else {
+        return Some(format!(
+            "{}modules = [{item}]\n{}",
+            &src[..header_end],
+            &src[header_end..]
+        ));
+    };
+    // Module names cannot contain `]`, so the first one closes the list.
+    let close = key + src[key..body_end].find(']')?;
+    let before = src[..close].trim_end();
+    let (gap, rest) = (&src[before.len()..close], &src[close..]);
+    let comma = if before.ends_with(['[', ',']) {
+        ""
+    } else {
+        ","
+    };
+    if before.ends_with('[') {
+        return Some(format!("{before}{item}{rest}"));
+    }
+    if !gap.contains('\n') {
+        return Some(format!("{before}{comma} {item}{rest}"));
+    }
+    // One entry per line: a new line in the same style and indentation.
+    let last = before.rsplit('\n').next().unwrap_or("");
+    let indent = &last[..last.len() - last.trim_start().len()];
+    let trailing = if comma.is_empty() { "," } else { "" };
+    Some(format!(
+        "{before}{comma}\n{indent}{item}{trailing}{gap}{rest}"
+    ))
 }
 
 // ---------------------------------------------------------------- ignore (V8)
@@ -793,6 +861,43 @@ pacman = ["ghostty"]
             let e = add_module_to(src, name, prof).unwrap_err().to_string();
             assert!(e.contains(needle), "{name}: {e}");
         }
+    }
+
+    #[test]
+    fn add_module_edits_lists_in_their_own_style() {
+        let add = |src: &str| add_module_to(src, "x", Some("p"));
+        let cases = [
+            ("[profiles.p]\nmodules = []\n", "modules = [\"x\"]\n"),
+            (
+                "[profiles.p]\nmodules=[\"a\"]\n",
+                "modules=[\"a\", \"x\"]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\n  \"a\",\n  \"b\",\n]\n",
+                "modules = [\n  \"a\",\n  \"b\",\n  \"x\",\n]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\n    \"a\"\n]\n",
+                "modules = [\n    \"a\",\n    \"x\"\n]\n",
+            ),
+            (
+                "[ profiles.\"p\" ] # work\nwhen = \"always\"\n",
+                "[ profiles.\"p\" ] # work\nmodules = [\"x\"]\nwhen = \"always\"\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\"a\"]\n\n[profiles.q]\nmodules = [\"b\"]\n",
+                "[profiles.p]\nmodules = [\"a\", \"x\"]\n\n[profiles.q]\nmodules = [\"b\"]\n",
+            ),
+        ];
+        for (src, want) in cases {
+            let out = add(src).unwrap();
+            assert!(out.ends_with(want) || out == want, "{src:?} ->\n{out}");
+        }
+        // not a plain table: nothing written, a hint instead
+        let e = add("profiles.p.modules = [\"a\"]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("by hand"), "{e}");
     }
 
     #[test]
