@@ -53,7 +53,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 
 | Command | What it does |
 | --- | --- |
-| `dots` | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview. Never installs. |
+| `dots` | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview |
 | `dots init [url]` | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict` |
 | `dots install` | Packages, then setup scripts. `--dry` |
 | `dots link` | Links only, no git. `--dry`, `--on-conflict` |
@@ -71,7 +71,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 
 ## Changing dots.toml
 
-There is no separate apply step: `dots` reads `dots.toml` on every run, links new files of active modules and removes links of modules no longer active, here and on every other machine at its next `dots`. Packages and setup scripts follow with `dots install`. Which profiles a machine uses lives in its own config (`dots config`).
+There is no separate apply step: `dots` reads `dots.toml` on every run, links new files of active modules and removes links of modules no longer active, here and on every other machine at its next `dots`. Packages and setup scripts follow with `dots install`.
 
 A new module:
 
