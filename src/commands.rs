@@ -119,6 +119,16 @@ fn csv(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// `base` plus `extra`, without duplicates, in order.
+fn merge_profiles(mut base: Vec<String>, extra: Vec<String>) -> Vec<String> {
+    for p in extra {
+        if !base.contains(&p) {
+            base.push(p);
+        }
+    }
+    base
+}
+
 fn print_link(res: &LinkResult) {
     println!("{}", ui::done(&res.summary()));
     for l in res.lines() {
@@ -491,17 +501,20 @@ pub fn cmd_init(
             "  {}",
             util::dim(&format!("available: {}", m.profile_names()))
         );
-        print!(
-            "{} ",
-            ui::ask(&format!(
-                "Profiles for this machine ({}) ›",
-                profiles.join(", ")
-            ))
-        );
+        let q = if profiles.is_empty() {
+            "Profiles for this machine ›".to_string()
+        } else {
+            format!("Profiles: {} · add more? ›", profiles.join(", "))
+        };
+        print!("{} ", ui::ask(&q));
         io::stdout().flush()?;
         let answer = read_line()?;
         if !answer.is_empty() {
-            profiles = csv(&answer);
+            profiles = merge_profiles(profiles, csv(&answer));
+            println!(
+                "{}",
+                ui::done(&format!("Profiles: {}", profiles.join(", ")))
+            );
         }
     }
     if profiles.is_empty() {
@@ -738,7 +751,17 @@ fn short_url(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::short_url;
+    use super::{csv, merge_profiles, short_url};
+
+    #[test]
+    fn typed_profiles_extend_suggestions() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            merge_profiles(v(&["base", "mac"]), csv("extended, mac base")),
+            v(&["base", "mac", "extended"])
+        );
+        assert_eq!(merge_profiles(v(&[]), csv("base")), v(&["base"]));
+    }
 
     #[test]
     fn short_url_forms() {
