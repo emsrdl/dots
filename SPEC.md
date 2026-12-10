@@ -25,6 +25,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `[profiles.<name>]`: `when?: "always" | { os?: str|[str], has_cmd?: str|[str] }`, `modules?: [str]`, `installs?: [str]`. `when` only pre-selects profiles during `dots init`.
 - Modules live in `<repo>/modules/<name>/`; nothing outside `modules/` is ever linked.
 - `[modules.<name>]` (optional; folder `modules/<name>/` is the module): `brew?`, `pacman?`, `apt?`, `mise?: [str]`. `brew` entry `cask:<x>` = cask `<x>`.
+- `schema.json` (repo root, JSON Schema draft-07) mirrors this shape for editors; generated manifests start with `#:schema https://raw.githubusercontent.com/emsrdl/dots/main/schema.json`. Change both together.
 - `[installs.<name>]`: same package keys; no folder.
 - Names: `[A-Za-z0-9_-]+`; a name is either a module or an install, never both.
 
@@ -121,6 +122,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T35 | x | Revert T34: release PRs are merged by hand (overview, batching, fewer moving parts) | — |
 | T36 | x | Immutable-release-safe pipeline: release-please creates a draft; builds use the release `sha`; binaries + `SHA256SUMS` attached before publishing | — |
 | T37 | x | Release job: release-please creates the release only (`skip-github-pull-request`), the workflow tags the release commit, then release-please plans the next PR (`skip-github-release`); action v5 (Node 24) | — |
+| T39 | x | `schema.json` for `dots.toml` (Taplo / Even Better TOML); `dots init` writes the `#:schema` line | I.manifest |
 
 ## §B
 | id | date | cause | fix |
