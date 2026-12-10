@@ -5,7 +5,6 @@
 //! - Apply: atomic temp-symlink + `rename` for every link mutation (V4/V5).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs;
 use std::io::{BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use similar::TextDiff;
 
 use crate::manifest::{Ignore, MODULES_DIR, Manifest, module_dir};
 use crate::state::{self, State};
+use crate::ui::{self, Mark};
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,19 +76,82 @@ pub struct Counts {
     pub errors: usize,
 }
 
-impl fmt::Display for Counts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "ok {} · create {} · normalize {} · heal {} · conflicts {} · unlink {} · hard errors {}",
-            self.ok,
-            self.create,
-            self.normalize,
-            self.heal,
-            self.conflict,
-            self.unlink,
-            self.errors
+impl Counts {
+    /// Pending work for `dots status`, e.g. `57 ok · 2 to link · 1 conflict`.
+    pub fn pending(&self) -> String {
+        let mut v = vec![format!("{} ok", self.ok)];
+        for (n, one, many) in [
+            (self.create, "to link", "to link"),
+            (self.heal, "to heal", "to heal"),
+            (self.normalize, "to relink", "to relink"),
+            (self.unlink, "to remove", "to remove"),
+            (self.conflict, "conflict", "conflicts"),
+            (self.errors, "problem", "problems"),
+        ] {
+            if n > 0 {
+                v.push(ui::count(n, one, many));
+            }
+        }
+        v.join(" · ")
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.create + self.heal + self.normalize + self.unlink + self.conflict + self.errors > 0
+    }
+}
+
+/// What a link run did (or, dry, would do).
+#[derive(Debug, Default)]
+pub struct LinkResult {
+    pub counts: Counts,
+    /// Links that exist (or would) afterwards.
+    pub total: usize,
+    pub changes: Vec<(Mark, String)>,
+    /// Links that were already right (listed with `-v`).
+    pub unchanged: Vec<String>,
+    /// Dry run: rendered conflicts (`!` line + diff).
+    pub conflicts: Vec<String>,
+}
+
+impl LinkResult {
+    pub fn changed(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
+    /// `57 links`, or `Linked 59 files (2 new, 1 healed)`.
+    pub fn summary(&self) -> String {
+        if !self.changed() {
+            return ui::count(self.total, "link", "links");
+        }
+        let mut parts = Vec::new();
+        for (mark, word) in [
+            (Mark::New, "new"),
+            (Mark::Healed, "healed"),
+            (Mark::Relinked, "relinked"),
+            (Mark::Removed, "removed"),
+            (Mark::Adopted, "adopted"),
+            (Mark::Restored, "restored"),
+            (Mark::Skipped, "skipped"),
+        ] {
+            let n = self.changes.iter().filter(|(m, _)| *m == mark).count();
+            if n > 0 {
+                parts.push(format!("{n} {word}"));
+            }
+        }
+        format!(
+            "Linked {} ({})",
+            ui::count(self.total, "file", "files"),
+            parts.join(", ")
         )
+    }
+
+    /// Changed links (capped unless `-v`); with `-v` also every unchanged link.
+    pub fn lines(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.changes.iter().map(|(m, w)| ui::item(*m, w)).collect();
+        if ui::verbose() {
+            all.extend(self.unchanged.iter().map(|w| ui::item(Mark::Ok, w)));
+        }
+        ui::capped(&all)
     }
 }
 
@@ -118,11 +181,13 @@ pub struct LinkOpts {
     pub on_conflict: OnConflict,
 }
 
-/// Interactive I/O handle: `interactive` = stdin is a TTY.
+/// Interactive I/O handle: `interactive` = stdin is a TTY. Results go to
+/// `out`; warnings, conflicts and prompts to `err` (I.output).
 pub struct Io<'a> {
     pub interactive: bool,
     pub input: &'a mut dyn BufRead,
     pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
 }
 
 pub struct Linker<'a> {
@@ -296,10 +361,13 @@ impl<'a> Linker<'a> {
                 return Ok(Action::Normalize);
             }
             let raw = fs::read_link(&target).unwrap_or_default();
-            return Err(format!("{show}: foreign symlink -> {}", raw.display()));
+            return Err(format!(
+                "{show}: foreign symlink to {} (not created by dots)",
+                raw.display()
+            ));
         }
         if ft.is_dir() {
-            return Err(format!("{show}: is a directory, repo has a file"));
+            return Err(format!("{show}: is a directory, the repo has a file there"));
         }
         if !ft.is_file() {
             return Err(format!("{show}: is a special file"));
@@ -354,10 +422,12 @@ impl<'a> Linker<'a> {
             OnConflict::Adopt => Some(Choice::Adopt),
             OnConflict::Restore => Some(Choice::Restore),
             OnConflict::Abort => bail!(
-                "{n} conflicting file(s); aborted, nothing changed (use --on-conflict adopt|restore or run interactively)"
+                "nothing changed: {} from the repo (decide with --on-conflict adopt|restore, or run in a terminal)",
+                ui::count(n, "file differs", "files differ")
             ),
             OnConflict::Prompt if !io.interactive => bail!(
-                "{n} conflicting file(s) and no TTY; nothing changed (pass --on-conflict adopt|restore|abort)"
+                "nothing changed: {} from the repo and there is no terminal to ask (pass --on-conflict adopt|restore|abort)",
+                ui::count(n, "file differs", "files differ")
             ),
             OnConflict::Prompt => None,
         };
@@ -366,22 +436,30 @@ impl<'a> Linker<'a> {
                 choices.insert(it.rel.clone(), c);
                 continue;
             }
+            let of = if n > 1 {
+                util::dim(&format!(" ({}/{n})", i + 1))
+            } else {
+                String::new()
+            };
             writeln!(
-                io.out,
-                "\n{} ({}/{n})",
-                util::bold(&format!("conflict: {}", tilde(&it.rel))),
-                i + 1
+                io.err,
+                "{}{of}",
+                ui::warn(&format!("{} differs from the repo", tilde(&it.rel)))
             )?;
-            write!(io.out, "{}", self.diff(it)?)?;
+            write!(io.err, "{}", ui::indent(&self.diff(it)?))?;
             let choice = loop {
                 write!(
-                    io.out,
-                    "[a]dopt home→repo  [r]estore repo→home (backup)  [s]kip  [q]uit  (A/R/S = all remaining) > "
+                    io.err,
+                    "{} ",
+                    ui::ask(&format!(
+                        "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
+                        util::dim("(uppercase = all)")
+                    ))
                 )?;
-                io.out.flush()?;
+                io.err.flush()?;
                 let mut line = String::new();
                 if io.input.read_line(&mut line)? == 0 {
-                    bail!("aborted (EOF); nothing changed");
+                    bail!("aborted, nothing changed");
                 }
                 let (c, sticky) = match line.trim() {
                     "a" => (Choice::Adopt, false),
@@ -390,7 +468,7 @@ impl<'a> Linker<'a> {
                     "A" => (Choice::Adopt, true),
                     "R" => (Choice::Restore, true),
                     "S" => (Choice::Skip, true),
-                    "q" | "Q" => bail!("aborted; nothing changed"),
+                    "q" | "Q" => bail!("aborted, nothing changed"),
                     _ => continue,
                 };
                 if sticky {
@@ -410,7 +488,7 @@ impl<'a> Linker<'a> {
         plan: &Plan,
         choices: &BTreeMap<PathBuf, Choice>,
         state: &mut State,
-        out: &mut dyn Write,
+        changes: &mut Vec<(Mark, String)>,
     ) -> Result<()> {
         let ts = util::timestamp_compact();
         for it in &plan.items {
@@ -424,41 +502,40 @@ impl<'a> Linker<'a> {
                             .with_context(|| format!("creating {}", p.display()))?;
                     }
                     symlink_atomic(&it.src, &target)?;
-                    writeln!(out, "  {} {show}", util::green("+ link"))?;
+                    changes.push((Mark::New, show));
                 }
                 Action::Normalize => {
                     symlink_atomic(&it.src, &target)?;
-                    writeln!(out, "  {} {show}", util::cyan("~ fix "))?;
+                    changes.push((Mark::Relinked, show));
                 }
                 Action::Heal => {
                     symlink_atomic(&it.src, &target)?;
-                    writeln!(out, "  {} {show}", util::cyan("= heal"))?;
+                    changes.push((Mark::Healed, show));
                 }
                 Action::Conflict => match choices.get(&it.rel).copied().unwrap_or(Choice::Skip) {
                     Choice::Adopt => {
                         let bytes = fs::read(&target)?;
                         util::write_atomic(&it.src, &bytes)?;
                         symlink_atomic(&it.src, &target)?;
-                        writeln!(
-                            out,
-                            "  {} {show} → {}",
-                            util::yellow("< adopt"),
-                            self.repo_label(&it.src)
-                        )?;
+                        changes.push((
+                            Mark::Adopted,
+                            format!("{show} {}", util::dim("(yours, now in the repo)")),
+                        ));
                     }
                     Choice::Restore => {
                         let b = state::backup(self.home, &ts, &it.rel, &target)?;
                         symlink_atomic(&it.src, &target)?;
-                        writeln!(
-                            out,
-                            "  {} {show} (backup: {})",
-                            util::yellow("> restore"),
-                            b.display()
-                        )?;
+                        changes.push((
+                            Mark::Restored,
+                            format!(
+                                "{show} {}",
+                                util::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
+                            ),
+                        ));
                     }
                     Choice::Skip => {
                         state.managed_links.remove(&it.rel);
-                        writeln!(out, "  {} {show}", util::dim("· skip"))?;
+                        changes.push((Mark::Skipped, show));
                         continue;
                     }
                 },
@@ -472,7 +549,7 @@ impl<'a> Linker<'a> {
                 prune(p, self.home);
             }
             state.managed_links.remove(rel);
-            writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
+            changes.push((Mark::Removed, tilde(rel)));
         }
         for rel in &plan.forget {
             state.managed_links.remove(rel);
@@ -480,56 +557,82 @@ impl<'a> Linker<'a> {
         Ok(())
     }
 
-    pub fn report(&self, plan: &Plan, dry: bool, out: &mut dyn Write) -> Result<()> {
-        for w in &plan.warnings {
-            writeln!(out, "{} {w}", util::yellow("warning:"))?;
+    /// What applying `plan` would change (dry run, `status -v`).
+    pub fn pending(&self, plan: &Plan) -> Vec<(Mark, String)> {
+        let mut v = Vec::new();
+        for it in &plan.items {
+            let mark = match it.action {
+                Action::Ok | Action::Conflict => continue,
+                Action::Create => Mark::New,
+                Action::Normalize => Mark::Relinked,
+                Action::Heal => Mark::Healed,
+            };
+            v.push((mark, tilde(&it.rel)));
         }
-        for e in &plan.errors {
-            writeln!(out, "{} {e}", util::red("error:"))?;
-        }
-        if dry {
-            for it in &plan.items {
-                let tag = match it.action {
-                    Action::Ok => continue,
-                    Action::Create => util::green("+ link"),
-                    Action::Normalize => util::cyan("~ fix "),
-                    Action::Heal => util::cyan("= heal"),
-                    Action::Conflict => util::yellow("! conflict"),
-                };
-                writeln!(out, "  {tag} {}", tilde(&it.rel))?;
-            }
-            for rel in &plan.unlinks {
-                writeln!(out, "  {} {}", util::red("- unlink"), tilde(rel))?;
-            }
-        }
-        Ok(())
+        v.extend(plan.unlinks.iter().map(|r| (Mark::Removed, tilde(r))));
+        v
+    }
+
+    /// `nothing changed, 2 problems:` + one line per hard error (V2).
+    pub fn problems(plan: &Plan) -> String {
+        format!(
+            "nothing changed, {}:\n{}",
+            ui::count(plan.errors.len(), "problem", "problems"),
+            plan.errors
+                .iter()
+                .map(|e| format!("  {e}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
     }
 
     /// Full reconcile: Plan → (bail on hard errors, V2) → Decide → Apply.
-    pub fn link(&self, opts: LinkOpts, io: &mut Io) -> Result<Counts> {
+    /// Prints only warnings and conflict prompts; the caller prints the result.
+    pub fn link(&self, opts: LinkOpts, io: &mut Io) -> Result<LinkResult> {
         let mut state = State::load(self.home)?;
         let plan = self.plan(&state)?;
         let counts = plan.counts();
-        self.report(&plan, opts.dry, io.out)?;
-        if !plan.errors.is_empty() {
-            bail!("{} hard error(s); nothing changed", plan.errors.len());
+        for w in &plan.warnings {
+            eprintln!("{}", ui::warn(w));
         }
+        if !plan.errors.is_empty() {
+            bail!(Self::problems(&plan));
+        }
+        let mut res = LinkResult {
+            counts,
+            total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
+            unchanged: plan
+                .items
+                .iter()
+                .filter(|i| i.action == Action::Ok)
+                .map(|i| tilde(&i.rel))
+                .collect(),
+            ..LinkResult::default()
+        };
         if opts.dry {
+            res.changes = self.pending(&plan);
             for it in plan.items.iter().filter(|i| i.action == Action::Conflict) {
-                write!(io.out, "{}", self.diff(it)?)?;
+                res.conflicts.push(format!(
+                    "{}\n{}",
+                    ui::warn(&format!("{} differs from the repo", tilde(&it.rel))),
+                    ui::indent(&self.diff(it)?).trim_end()
+                ));
             }
-            writeln!(io.out, "{} {counts}", util::dim("dry run:"))?;
-            return Ok(counts);
+            return Ok(res);
         }
         let choices = self.decide(&plan, opts.on_conflict, io)?;
         let before = state.clone();
-        let res = self.apply(&plan, &choices, &mut state, io.out);
+        let applied = self.apply(&plan, &choices, &mut state, &mut res.changes);
         if state != before || !util::state_path(self.home).exists() {
             state.save(self.home)?;
         }
-        res?;
-        writeln!(io.out, "{counts}")?;
-        Ok(counts)
+        applied?;
+        res.total -= res
+            .changes
+            .iter()
+            .filter(|(m, _)| *m == Mark::Skipped)
+            .count();
+        Ok(res)
     }
 
     // ------------------------------------------------------------ unlink
@@ -537,22 +640,21 @@ impl<'a> Linker<'a> {
     /// Remove the links dots created (tracked in state), prune empty parents,
     /// clear state. With `copy`, each link becomes a regular copy of its repo
     /// file instead (V18). Never touches anything dots did not link (V6, V7).
-    pub fn unlink_all(&self, dry: bool, copy: bool, out: &mut dyn Write) -> Result<usize> {
+    pub fn unlink_all(&self, dry: bool, copy: bool) -> Result<Vec<(Mark, String)>> {
         let mut state = State::load(self.home)?;
         let cands = state.managed_links.clone();
-        let mut n = 0;
+        let mut done = Vec::new();
         for rel in &cands {
             let target = self.home.join(rel);
             if !self.is_owned_link(&target) {
                 continue;
             }
-            n += 1;
             let src = util::resolve_link(&target).filter(|s| s.is_file());
-            let label = match (copy, &src) {
-                (true, Some(_)) => util::yellow("= copy  "),
-                _ => util::red("- unlink"),
+            let mark = match (copy, &src) {
+                (true, Some(_)) => Mark::Copied,
+                _ => Mark::Removed,
             };
-            writeln!(out, "  {label} {}", tilde(rel))?;
+            done.push((mark, tilde(rel)));
             if dry {
                 continue;
             }
@@ -572,7 +674,7 @@ impl<'a> Linker<'a> {
             state.managed_links.clear();
             state.save(self.home)?;
         }
-        Ok(n)
+        Ok(done)
     }
 
     // ------------------------------------------------------------ add (V11)
@@ -626,10 +728,9 @@ impl<'a> Linker<'a> {
                     // already managed: nothing to do
                 } else {
                     writeln!(
-                        io.out,
-                        "{} skipping {} (symlink or special file)",
-                        util::yellow("warning:"),
-                        tilde(&r)
+                        io.err,
+                        "{}",
+                        ui::warn(&format!("skipped {} (symlink or special file)", tilde(&r)))
                     )?;
                 }
             }
@@ -649,9 +750,10 @@ impl<'a> Linker<'a> {
             for r in files.iter().filter(|r| local(r)) {
                 writeln!(
                     io.out,
-                    "{} keeping machine-local {} out of the repo",
-                    util::dim("note:"),
-                    tilde(r)
+                    "  {} {} {}",
+                    util::dim("kept out:"),
+                    tilde(r),
+                    util::dim("(machine-local)")
                 )?;
             }
             files.retain(|r| !local(r));
@@ -675,33 +777,45 @@ impl<'a> Linker<'a> {
         let sus = suspicious(self.home, &files)?;
         if !sus.is_empty() && !force {
             for s in &sus {
-                writeln!(io.out, "{} {s}", util::yellow("warning:"))?;
+                writeln!(io.err, "{}", ui::warn(s))?;
             }
             if !io.interactive {
-                bail!("suspicious file(s); re-run with --force to add anyway");
+                bail!(
+                    "nothing changed: possible secrets or large files (add --force to add anyway)"
+                );
             }
-            write!(io.out, "Add anyway? [y/N] ")?;
-            io.out.flush()?;
+            write!(io.err, "{} ", ui::ask("Add anyway? [y/N]"))?;
+            io.err.flush()?;
             let mut line = String::new();
             io.input.read_line(&mut line)?;
             if !matches!(line.trim(), "y" | "Y" | "yes") {
-                bail!("aborted; nothing changed");
+                bail!("aborted, nothing changed");
             }
         }
 
         let mut state = State::load(self.home)?;
-        let res = self.add_files(&files, &mroot, &mut state, io.out);
+        let res = self.add_files(&files, &mroot, &mut state);
         state.save(self.home)?;
-        res
+        res?;
+        writeln!(
+            io.out,
+            "{}",
+            ui::done(&format!(
+                "Moved {} to {}/{module} ({})",
+                tilde(&rel),
+                MODULES_DIR,
+                ui::count(files.len(), "file", "files")
+            ))
+        )?;
+        if ui::verbose() {
+            for f in &files {
+                writeln!(io.out, "{}", ui::item(Mark::New, &tilde(f)))?;
+            }
+        }
+        Ok(())
     }
 
-    fn add_files(
-        &self,
-        files: &[PathBuf],
-        mroot: &Path,
-        state: &mut State,
-        out: &mut dyn Write,
-    ) -> Result<()> {
+    fn add_files(&self, files: &[PathBuf], mroot: &Path, state: &mut State) -> Result<()> {
         for rel in files {
             let src = self.home.join(rel);
             let dest = mroot.join(rel);
@@ -714,13 +828,6 @@ impl<'a> Linker<'a> {
                 .with_context(|| format!("copying {} -> {}", src.display(), dest.display()))?;
             symlink_atomic(&dest, &src)?;
             state.managed_links.insert(rel.clone());
-            writeln!(
-                out,
-                "  {} {} → {}",
-                util::green("+ add"),
-                tilde(rel),
-                self.repo_label(&dest)
-            )?;
         }
         Ok(())
     }
@@ -940,12 +1047,15 @@ mod tests {
             let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp = input.as_bytes();
+            let mut err = Vec::new();
             let mut io = Io {
                 interactive,
                 input: &mut inp,
                 out: &mut out,
+                err: &mut err,
             };
-            let r = l.link(opts, &mut io);
+            let r = l.link(opts, &mut io).map(|res| res.counts);
+            out.extend(err);
             (r, String::from_utf8(out).unwrap())
         }
 
@@ -960,12 +1070,15 @@ mod tests {
             let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp: &[u8] = b"";
+            let mut err = Vec::new();
             let mut io = Io {
                 interactive: false,
                 input: &mut inp,
                 out: &mut out,
+                err: &mut err,
             };
             l.add(&self.home.join(path), module, force, &mut io)?;
+            out.extend(err);
             Ok(String::from_utf8(out).unwrap())
         }
 
@@ -1069,9 +1182,9 @@ mod tests {
             put(&t.repo.join("modules/base/.a"), "a"); // would be created
             arrange(&t);
             let before = snapshot(t.tmp.path());
-            let (r, out) = t.run(&["full"], LinkOpts::default(), "", false);
-            assert!(r.is_err(), "{needle}: expected error");
-            assert!(out.contains(needle), "{needle}: {out}");
+            let (r, _) = t.run(&["full"], LinkOpts::default(), "", false);
+            let e = format!("{:#}", r.expect_err(needle));
+            assert!(e.contains(needle), "{needle}: {e}");
             assert_eq!(snapshot(t.tmp.path()), before, "{needle}: disk mutated");
         }
     }
@@ -1224,8 +1337,7 @@ mod tests {
         let m = t.manifest();
         let active = t.active(&m, &["full"]);
         let l = Linker::new(&t.home, &t.repo, &m, &active);
-        let mut out = Vec::new();
-        assert_eq!(l.unlink_all(false, false, &mut out).unwrap(), 1);
+        assert_eq!(l.unlink_all(false, false).unwrap().len(), 1);
         assert!(!t.home.join(".ok").exists());
         assert!(t.home.join(".foreign").is_symlink());
         assert!(t.home.join(".plain").is_file());

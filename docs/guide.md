@@ -46,7 +46,7 @@ One command per intent; flags only change how it runs. Two things, two commands:
 | `dots add setup <name>` | Create `setup/<name>.sh` from a template |
 | `dots unlink [--copy]` | Remove dots' links; `--copy` leaves real files |
 
-`--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
+`-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 
 ## Per-machine settings
 
