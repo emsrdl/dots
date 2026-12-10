@@ -24,8 +24,10 @@ dots -y                                    # commit and push
 ```bash
 dots init git@github.com:you/dotfiles.git  # moves folders into modules/ (git mv), proposes dots.toml, stops
 $EDITOR ~/.files/dots.toml                 # review, commit the move
-dots init                                  # sets up the machine; stow links are taken over
+dots init                                  # sets up the machine
 ```
+
+On a machine that still has stow's links, remove them first, while the old layout is checked out: `cd ~/.files && stow -D --no-folding -t ~ <packages>`, then `git pull` and `dots init`. Links to single files would be taken over anyway, but stow also links whole folders (`~/.config/fish → .files/base/.config/fish`); dots stops at those before changing anything and names them.
 
 **Other layouts** (files at the repo root, chezmoi, bare repos): move files into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`.
 
@@ -39,7 +41,7 @@ One command per intent; flags only change how it runs. Two things, two commands:
 | `dots init [url]` | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict` |
 | `dots install` | Packages, then setup scripts. `--dry` |
 | `dots link` | Links only, no git. `--dry`, `--on-conflict` |
-| `dots status` | Profiles, modules, setup scripts, links, git. `-v` lists pending changes |
+| `dots status` | Profiles, modules, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
 | `dots check` | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing) |
 | `dots config` | Edit this machine's config, then validate it |
 | `dots add config <path> -m <module>` | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files) |
