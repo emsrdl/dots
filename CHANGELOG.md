@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/emsrdl/dots/compare/v0.5.1...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* single-key prompts with diff option before push ([#31](https://github.com/emsrdl/dots/issues/31)) ([fffa6b9](https://github.com/emsrdl/dots/commit/fffa6b9fc4444d24dd4e28b710245172c78ba990))
+
 ## [0.5.1](https://github.com/emsrdl/dots/compare/v0.5.0...v0.5.1) (2026-12-10)
 
 
