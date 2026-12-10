@@ -6,7 +6,17 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use toml::Value;
 
+use crate::ui;
 use crate::util::{self, read_optional, write_atomic};
+
+/// User-edited machine config.
+pub fn path(home: &Path) -> PathBuf {
+    home.join(".config/dots/config.toml")
+}
+
+pub fn default_repo(home: &Path) -> PathBuf {
+    home.join(".files")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -26,7 +36,7 @@ struct RawConfig {
 impl Config {
     /// `None` if this machine was never set up with `dots init`.
     pub fn load(home: &Path) -> Result<Option<Config>> {
-        let path = util::config_path(home);
+        let path = path(home);
         let Some(src) = read_optional(&path)? else {
             return Ok(None);
         };
@@ -34,7 +44,7 @@ impl Config {
             toml::from_str(&src).with_context(|| format!("invalid {}", path.display()))?;
         let repo = match raw.repo {
             Some(r) => util::expand_path(&r, home)?,
-            None => util::default_repo(home),
+            None => default_repo(home),
         };
         Ok(Some(Config {
             repo,
@@ -44,11 +54,8 @@ impl Config {
     }
 
     /// The file `dots init` writes once; afterwards it belongs to the user.
-    pub fn render(&self, home: &Path) -> String {
-        let repo = match self.repo.strip_prefix(home) {
-            Ok(rel) => format!("~/{}", rel.display()),
-            Err(_) => self.repo.display().to_string(),
-        };
+    fn render(&self, home: &Path) -> String {
+        let repo = ui::tilde(&self.repo, home);
         let profiles = Value::Array(
             self.profiles
                 .iter()
@@ -67,7 +74,7 @@ impl Config {
     }
 
     pub fn write(&self, home: &Path) -> Result<()> {
-        write_atomic(&util::config_path(home), self.render(home).as_bytes())
+        write_atomic(&path(home), self.render(home).as_bytes())
     }
 }
 
@@ -86,7 +93,7 @@ mod tests {
             installs: false,
         };
         c.write(h.path()).unwrap();
-        let src = fs::read_to_string(util::config_path(h.path())).unwrap();
+        let src = fs::read_to_string(path(h.path())).unwrap();
         assert!(src.contains("repo = \"~/.files\""), "{src}");
         assert!(src.contains("profiles = [\"base\", \"mac\"]"), "{src}");
         assert_eq!(Config::load(h.path()).unwrap(), Some(c));
@@ -95,7 +102,7 @@ mod tests {
     #[test]
     fn config_defaults_and_rejects_unknown_keys() {
         let h = tempfile::tempdir().unwrap();
-        let p = util::config_path(h.path());
+        let p = path(h.path());
         write_atomic(&p, b"profiles = []\n").unwrap();
         let c = Config::load(h.path()).unwrap().unwrap();
         assert_eq!(c.repo, h.path().join(".files"));

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 
 use crate::commands::*;
 use crate::linker::{LinkOpts, OnConflict};
@@ -56,8 +56,8 @@ enum Cmd {
         #[arg(short = 'y', long)]
         yes: bool,
         /// What to do with files that differ from the repo
-        #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
-        on_conflict: ConflictArg,
+        #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+        on_conflict: OnConflict,
     },
     /// Install packages and run setup scripts of this machine's profiles
     Install {
@@ -69,8 +69,8 @@ enum Cmd {
         #[command(flatten)]
         dry: Dry,
         /// What to do with files that differ from the repo
-        #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
-        on_conflict: ConflictArg,
+        #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+        on_conflict: OnConflict,
     },
     /// Overview of this machine: profiles, modules, links, git
     Status,
@@ -134,28 +134,8 @@ struct SyncArgs {
     #[arg(short, long)]
     message: Option<String>,
     /// What to do with files that differ from the repo
-    #[arg(long, value_enum, default_value_t = ConflictArg::Prompt)]
-    on_conflict: ConflictArg,
-}
-
-#[derive(ValueEnum, Clone, Copy, Default, PartialEq, Eq)]
-enum ConflictArg {
-    #[default]
-    Prompt,
-    Abort,
-    Adopt,
-    Restore,
-}
-
-impl From<ConflictArg> for OnConflict {
-    fn from(c: ConflictArg) -> OnConflict {
-        match c {
-            ConflictArg::Prompt => OnConflict::Prompt,
-            ConflictArg::Abort => OnConflict::Abort,
-            ConflictArg::Adopt => OnConflict::Adopt,
-            ConflictArg::Restore => OnConflict::Restore,
-        }
-    }
+    #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+    on_conflict: OnConflict,
 }
 
 fn run() -> Result<()> {
@@ -174,7 +154,7 @@ fn run() -> Result<()> {
             dry: s.dry.dry,
             yes: s.yes,
             message: s.message,
-            on_conflict: s.on_conflict.into(),
+            on_conflict: s.on_conflict,
         };
         return cmd_sync(&App::load(dir)?, &opts);
     };
@@ -185,14 +165,7 @@ fn run() -> Result<()> {
             no_install,
             yes,
             on_conflict,
-        } => cmd_init(
-            dir,
-            url.as_deref(),
-            &profiles,
-            no_install,
-            yes,
-            on_conflict.into(),
-        ),
+        } => cmd_init(dir, url.as_deref(), &profiles, no_install, yes, on_conflict),
         Cmd::Config => cmd_config(),
         Cmd::SelfUpdate => update::self_update(),
         Cmd::Check => cmd_check(dir),
@@ -201,7 +174,7 @@ fn run() -> Result<()> {
             &App::load(dir)?,
             LinkOpts {
                 dry: dry.dry,
-                on_conflict: on_conflict.into(),
+                on_conflict,
             },
         ),
         Cmd::Status => cmd_status(&App::load(dir)?),

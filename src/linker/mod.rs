@@ -1,4 +1,4 @@
-//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `add` (V11) and `unlink`.
+//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`.
 //!
 //! - Plan: read-only classification of every target + stale links + hard errors.
 //! - Decide: collect every conflict decision up front (V3); abort = untouched disk.
@@ -6,18 +6,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use similar::TextDiff;
 
-use crate::manifest::{Ignore, MODULES_DIR, Manifest, module_dir};
+use crate::git;
+use crate::manifest::{Ignore, Manifest, module_dir};
 use crate::state::{self, State};
-use crate::ui::{self, Mark};
+use crate::ui::{self, Io, Mark};
 use crate::util;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum OnConflict {
     #[default]
     Prompt,
@@ -43,12 +43,12 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub rel: PathBuf,
-    pub src: PathBuf,
+    src: PathBuf,
     pub action: Action,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Choice {
+enum Choice {
     Adopt,
     Restore,
     Skip,
@@ -58,22 +58,21 @@ pub enum Choice {
 pub struct Plan {
     pub items: Vec<Item>,
     /// Owned symlinks no longer desired (rel to `$HOME`).
-    pub unlinks: Vec<PathBuf>,
+    unlinks: Vec<PathBuf>,
     /// State entries that are no longer owned links: drop from state, never touch.
-    pub forget: Vec<PathBuf>,
+    forget: Vec<PathBuf>,
     pub errors: Vec<String>,
-    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
-    pub ok: usize,
-    pub create: usize,
-    pub normalize: usize,
-    pub heal: usize,
+    ok: usize,
+    create: usize,
+    normalize: usize,
+    heal: usize,
     pub conflict: usize,
-    pub unlink: usize,
-    pub errors: usize,
+    unlink: usize,
+    errors: usize,
 }
 
 impl Counts {
@@ -103,12 +102,11 @@ impl Counts {
 /// What a link run did (or, dry, would do).
 #[derive(Debug, Default)]
 pub struct LinkResult {
-    pub counts: Counts,
     /// Links that exist (or would) afterwards.
-    pub total: usize,
-    pub changes: Vec<(Mark, String)>,
+    total: usize,
+    changes: Vec<(Mark, String)>,
     /// Links that were already right (listed with `-v`).
-    pub unchanged: Vec<String>,
+    unchanged: Vec<String>,
     /// Dry run: rendered conflicts (`!` line + diff).
     pub conflicts: Vec<String>,
 }
@@ -181,15 +179,6 @@ pub struct LinkOpts {
     pub on_conflict: OnConflict,
 }
 
-/// Interactive I/O handle: `interactive` = stdin is a TTY. Results go to
-/// `out`; warnings, conflicts and prompts to `err` (I.output).
-pub struct Io<'a> {
-    pub interactive: bool,
-    pub input: &'a mut dyn BufRead,
-    pub out: &'a mut dyn Write,
-    pub err: &'a mut dyn Write,
-}
-
 pub struct Linker<'a> {
     home: &'a Path,
     repo: &'a Path,
@@ -199,9 +188,9 @@ pub struct Linker<'a> {
     repo_c: PathBuf,
 }
 
-fn tilde(rel: &Path) -> String {
-    format!("~/{}", rel.display())
-}
+mod add;
+
+use crate::ui::tilde_rel as tilde;
 
 impl<'a> Linker<'a> {
     /// `active`: modules selected by this machine's profiles.
@@ -388,19 +377,41 @@ impl<'a> Linker<'a> {
         )
     }
 
-    pub fn diff(&self, it: &Item) -> Result<String> {
-        let repo = fs::read(&it.src)?;
-        let home = fs::read(self.home.join(&it.rel))?;
-        Ok(render_diff(
-            &repo,
-            &home,
-            &self.repo_label(&it.src),
-            &tilde(&it.rel),
-        ))
+    /// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
+    fn diff(&self, it: &Item) -> Result<String> {
+        let home = self.home.join(&it.rel);
+        let (from, to) = (self.repo_label(&it.src), tilde(&it.rel));
+        let Some(hunks) = git::diff_files(&it.src, &home)? else {
+            let size = |p: &Path| fs::metadata(p).map_or(0, |m| m.len());
+            return Ok(format!(
+                "Binary files {from} ({} bytes) and {to} ({} bytes) differ\n",
+                size(&it.src),
+                size(&home)
+            ));
+        };
+        let mut out = format!(
+            "{}\n{}\n",
+            ui::bold(&format!("--- {from}")),
+            ui::bold(&format!("+++ {to}"))
+        );
+        for l in hunks.lines() {
+            let colored = if l.starts_with("@@") {
+                ui::cyan(l)
+            } else if l.starts_with('+') {
+                ui::green(l)
+            } else if l.starts_with('-') {
+                ui::red(l)
+            } else {
+                l.to_string()
+            };
+            out.push_str(&colored);
+            out.push('\n');
+        }
+        Ok(out)
     }
 
     /// V3: every decision is collected before anything is applied.
-    pub fn decide(
+    fn decide(
         &self,
         plan: &Plan,
         mode: OnConflict,
@@ -435,7 +446,7 @@ impl<'a> Linker<'a> {
                 continue;
             }
             let of = if n > 1 {
-                util::dim(&format!(" ({}/{n})", i + 1))
+                ui::dim(&format!(" ({}/{n})", i + 1))
             } else {
                 String::new()
             };
@@ -445,21 +456,15 @@ impl<'a> Linker<'a> {
                 ui::warn(&format!("{} differs from the repo", tilde(&it.rel)))
             )?;
             write!(io.err, "{}", ui::indent(&self.diff(it)?))?;
+            let question = format!(
+                "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
+                ui::dim("(uppercase = all)")
+            );
             let choice = loop {
-                write!(
-                    io.err,
-                    "{} ",
-                    ui::ask(&format!(
-                        "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
-                        util::dim("(uppercase = all)")
-                    ))
-                )?;
-                io.err.flush()?;
-                let mut line = String::new();
-                if io.input.read_line(&mut line)? == 0 {
+                let Some(answer) = io.ask(&question)? else {
                     bail!("aborted, nothing changed");
-                }
-                let (c, sticky) = match line.trim() {
+                };
+                let (c, sticky) = match answer.as_str() {
                     "a" => (Choice::Adopt, false),
                     "r" => (Choice::Restore, false),
                     "s" => (Choice::Skip, false),
@@ -481,7 +486,7 @@ impl<'a> Linker<'a> {
 
     // ------------------------------------------------------------ apply
 
-    pub fn apply(
+    fn apply(
         &self,
         plan: &Plan,
         choices: &BTreeMap<PathBuf, Choice>,
@@ -517,7 +522,7 @@ impl<'a> Linker<'a> {
                         symlink_atomic(&it.src, &target)?;
                         changes.push((
                             Mark::Adopted,
-                            format!("{show} {}", util::dim("(yours, now in the repo)")),
+                            format!("{show} {}", ui::dim("(yours, now in the repo)")),
                         ));
                     }
                     Choice::Restore => {
@@ -527,7 +532,7 @@ impl<'a> Linker<'a> {
                             Mark::Restored,
                             format!(
                                 "{show} {}",
-                                util::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
+                                ui::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
                             ),
                         ));
                     }
@@ -555,24 +560,34 @@ impl<'a> Linker<'a> {
         Ok(())
     }
 
-    /// What applying `plan` would change (dry run, `status -v`).
-    pub fn pending(&self, plan: &Plan) -> Vec<(Mark, String)> {
-        let mut v = Vec::new();
+    /// What applying `plan` would do, without the conflict decisions (dry
+    /// run, `status -v`); `link` fills in what it actually did.
+    pub fn preview(&self, plan: &Plan) -> LinkResult {
+        let counts = plan.counts();
+        let mut res = LinkResult {
+            total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
+            ..LinkResult::default()
+        };
         for it in &plan.items {
             let mark = match it.action {
-                Action::Ok | Action::Conflict => continue,
+                Action::Ok => {
+                    res.unchanged.push(tilde(&it.rel));
+                    continue;
+                }
+                Action::Conflict => continue,
                 Action::Create => Mark::New,
                 Action::Normalize => Mark::Relinked,
                 Action::Heal => Mark::Healed,
             };
-            v.push((mark, tilde(&it.rel)));
+            res.changes.push((mark, tilde(&it.rel)));
         }
-        v.extend(plan.unlinks.iter().map(|r| (Mark::Removed, tilde(r))));
-        v
+        res.changes
+            .extend(plan.unlinks.iter().map(|r| (Mark::Removed, tilde(r))));
+        res
     }
 
     /// `nothing changed, 2 problems:` + one line per hard error (V2).
-    pub fn problems(plan: &Plan) -> String {
+    fn problems(plan: &Plan) -> String {
         format!(
             "nothing changed, {}:\n{}",
             ui::count(plan.errors.len(), "problem", "problems"),
@@ -589,26 +604,11 @@ impl<'a> Linker<'a> {
     pub fn link(&self, opts: LinkOpts, io: &mut Io) -> Result<LinkResult> {
         let mut state = State::load(self.home)?;
         let plan = self.plan(&state)?;
-        let counts = plan.counts();
-        for w in &plan.warnings {
-            eprintln!("{}", ui::warn(w));
-        }
         if !plan.errors.is_empty() {
             bail!(Self::problems(&plan));
         }
-        let mut res = LinkResult {
-            counts,
-            total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
-            unchanged: plan
-                .items
-                .iter()
-                .filter(|i| i.action == Action::Ok)
-                .map(|i| tilde(&i.rel))
-                .collect(),
-            ..LinkResult::default()
-        };
+        let mut res = self.preview(&plan);
         if opts.dry {
-            res.changes = self.pending(&plan);
             for it in plan.items.iter().filter(|i| i.action == Action::Conflict) {
                 res.conflicts.push(format!(
                     "{}\n{}",
@@ -618,10 +618,11 @@ impl<'a> Linker<'a> {
             }
             return Ok(res);
         }
+        res.changes.clear();
         let choices = self.decide(&plan, opts.on_conflict, io)?;
         let before = state.clone();
         let applied = self.apply(&plan, &choices, &mut state, &mut res.changes);
-        if state != before || !util::state_path(self.home).exists() {
+        if state != before || !state::path(self.home).exists() {
             state.save(self.home)?;
         }
         applied?;
@@ -674,161 +675,6 @@ impl<'a> Linker<'a> {
         }
         Ok(done)
     }
-
-    // ------------------------------------------------------------ add (V11)
-
-    pub fn add(&self, path: &Path, module: &str, force: bool, io: &mut Io) -> Result<()> {
-        if !self.active.iter().any(|a| a == module) {
-            bail!(
-                "module `{module}` is not active on this machine (active: {}); add it with `dots add module {module} --profile <profile>`",
-                if self.active.is_empty() {
-                    "none".to_string()
-                } else {
-                    self.active.join(", ")
-                }
-            );
-        }
-        let abs = util::expand_path(path, self.home)?;
-        let rel = match abs.strip_prefix(self.home) {
-            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
-            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
-        };
-        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
-            bail!("{} is inside the repo; refusing", abs.display());
-        }
-        if abs.starts_with(util::state_dir(self.home)) {
-            bail!("{} is dots' own state; refusing", abs.display());
-        }
-        let md = fs::symlink_metadata(&abs).with_context(|| format!("{}", abs.display()))?;
-        if md.file_type().is_symlink() {
-            if self.owned(&abs) {
-                bail!("{} is already managed by dots", tilde(&rel));
-            }
-            bail!(
-                "{} is a symlink pointing outside the repo; refusing",
-                tilde(&rel)
-            );
-        }
-
-        let mroot = module_dir(self.repo, module);
-        let ig = &self.ignore;
-
-        let mut files = Vec::new();
-        if md.is_dir() {
-            let mut all = Vec::new();
-            walk(self.home, &rel, ig, &mut all)?;
-            for r in all {
-                let p = self.home.join(&r);
-                let fmd = fs::symlink_metadata(&p)?;
-                if fmd.is_file() {
-                    files.push(r);
-                } else if fmd.file_type().is_symlink() && self.owned(&p) {
-                    // already managed: nothing to do
-                } else {
-                    writeln!(
-                        io.err,
-                        "{}",
-                        ui::warn(&format!("skipped {} (symlink or special file)", tilde(&r)))
-                    )?;
-                }
-            }
-        } else if md.is_file() {
-            files.push(rel.clone());
-        } else {
-            bail!("{} is a special file; refusing", tilde(&rel));
-        }
-        if !force {
-            let local = machine_local()?;
-            if md.is_file() && local(&rel) {
-                bail!(
-                    "{} is a machine-local file (local.* / *.local); keep it out of the repo, or use --force",
-                    tilde(&rel)
-                );
-            }
-            for r in files.iter().filter(|r| local(r)) {
-                writeln!(
-                    io.out,
-                    "  {} {} {}",
-                    util::dim("kept out:"),
-                    tilde(r),
-                    util::dim("(machine-local)")
-                )?;
-            }
-            files.retain(|r| !local(r));
-        }
-        if files.is_empty() {
-            bail!("nothing to add under {}", tilde(&rel));
-        }
-
-        let collisions: Vec<String> = files
-            .iter()
-            .filter(|r| fs::symlink_metadata(mroot.join(r)).is_ok())
-            .map(|r| format!("  {}", self.repo_label(&mroot.join(r))))
-            .collect();
-        if !collisions.is_empty() {
-            bail!(
-                "already present in the repo; refusing:\n{}",
-                collisions.join("\n")
-            );
-        }
-
-        let sus = suspicious(self.home, &files)?;
-        if !sus.is_empty() && !force {
-            for s in &sus {
-                writeln!(io.err, "{}", ui::warn(s))?;
-            }
-            if !io.interactive {
-                bail!(
-                    "nothing changed: possible secrets or large files (add --force to add anyway)"
-                );
-            }
-            write!(io.err, "{} ", ui::ask("Add anyway? [y/N]"))?;
-            io.err.flush()?;
-            let mut line = String::new();
-            io.input.read_line(&mut line)?;
-            if !matches!(line.trim(), "y" | "Y" | "yes") {
-                bail!("aborted, nothing changed");
-            }
-        }
-
-        let mut state = State::load(self.home)?;
-        let res = self.add_files(&files, &mroot, &mut state);
-        state.save(self.home)?;
-        res?;
-        writeln!(
-            io.out,
-            "{}",
-            ui::done(&format!(
-                "Moved {} to {}/{module} ({})",
-                tilde(&rel),
-                MODULES_DIR,
-                ui::count(files.len(), "file", "files")
-            ))
-        )?;
-        if ui::verbose() {
-            for f in &files {
-                writeln!(io.out, "{}", ui::item(Mark::New, &tilde(f)))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn add_files(&self, files: &[PathBuf], mroot: &Path, state: &mut State) -> Result<()> {
-        for rel in files {
-            let src = self.home.join(rel);
-            let dest = mroot.join(rel);
-            if let Some(p) = dest.parent() {
-                fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))?;
-            }
-            // copy (keeps mode) then atomically swap the original for a link:
-            // a crash in between leaves the original intact.
-            fs::copy(&src, &dest)
-                .with_context(|| format!("copying {} -> {}", src.display(), dest.display()))?;
-            symlink_atomic(&dest, &src)?;
-            state.managed_links.insert(rel.clone());
-        }
-        Ok(())
-    }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -855,38 +701,21 @@ fn walk(root: &Path, rel: &Path, ig: &Ignore, out: &mut Vec<PathBuf>) -> Result<
     Ok(())
 }
 
-/// Create `target -> src` via a temp symlink in the target dir + `rename`.
+/// `target -> src`, atomically (V4/V5).
 fn symlink_atomic(src: &Path, target: &Path) -> Result<()> {
-    let dir = target
-        .parent()
-        .with_context(|| format!("{} has no parent", target.display()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(src, &tmp)
-        .with_context(|| format!("creating symlink {}", tmp.display()))?;
-    if let Err(e) = fs::rename(&tmp, target) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("replacing {}", target.display()));
-    }
-    Ok(())
+    util::replace_atomic(target, |tmp| {
+        std::os::unix::fs::symlink(src, tmp)
+            .with_context(|| format!("creating symlink {}", tmp.display()))
+    })
 }
 
-/// Replace `target` with a regular copy of `src` (bytes + mode) via temp file + `rename`.
+/// `target` becomes a regular copy of `src` (bytes + mode), atomically (V18).
 fn copy_atomic(src: &Path, target: &Path) -> Result<()> {
-    let dir = target
-        .parent()
-        .with_context(|| format!("{} has no parent", target.display()))?;
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = dir.join(format!(".{name}.dots-tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
-    let res = fs::copy(src, &tmp)
-        .map(|_| ())
-        .and_then(|_| fs::rename(&tmp, target));
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.with_context(|| format!("copying {} -> {}", src.display(), target.display()))
+    util::replace_atomic(target, |tmp| {
+        fs::copy(src, tmp)
+            .map(drop)
+            .with_context(|| format!("copying {} -> {}", src.display(), target.display()))
+    })
 }
 
 /// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
@@ -901,79 +730,6 @@ fn prune(mut dir: &Path, home: &Path) {
             None => break,
         }
     }
-}
-
-const SUSPICIOUS: &[&str] = &[
-    ".env*",
-    "hosts.yml",
-    "*.db",
-    "*.sqlite",
-    "id_rsa*",
-    "id_ed25519*",
-    "cache",
-];
-const MAX_SIZE: u64 = 1024 * 1024;
-
-/// File names of per-machine overrides (`~/.gitconfig.local`, `~/.config/fish/local.fish`)
-/// that a shared config includes; they must never be moved into the repo.
-const MACHINE_LOCAL: &[&str] = &["local.*", "?*.local"];
-
-fn machine_local() -> Result<impl Fn(&Path) -> bool> {
-    let pats: Vec<String> = MACHINE_LOCAL.iter().map(|s| s.to_string()).collect();
-    let ig = Ignore::new(&pats)?;
-    Ok(move |rel: &Path| rel.file_name().is_some_and(|n| ig.is_ignored(Path::new(n))))
-}
-
-fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
-    let pats: Vec<String> = SUSPICIOUS.iter().map(|s| s.to_string()).collect();
-    let ig = Ignore::new(&pats)?;
-    let mut out = Vec::new();
-    for rel in files {
-        if ig.is_ignored(rel) {
-            out.push(format!("{} looks like a secret or cache file", tilde(rel)));
-        }
-        let size = fs::metadata(home.join(rel))?.len();
-        if size > MAX_SIZE {
-            out.push(format!("{} is large ({} KiB)", tilde(rel), size / 1024));
-        }
-    }
-    Ok(out)
-}
-
-/// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
-pub fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str) -> String {
-    let text = match (std::str::from_utf8(repo), std::str::from_utf8(home)) {
-        (Ok(a), Ok(b)) if !a.contains('\0') && !b.contains('\0') => Some((a, b)),
-        _ => None,
-    };
-    let Some((a, b)) = text else {
-        return format!(
-            "Binary files {repo_label} ({} bytes) and {home_label} ({} bytes) differ\n",
-            repo.len(),
-            home.len()
-        );
-    };
-    let diff = TextDiff::from_lines(a, b)
-        .unified_diff()
-        .context_radius(3)
-        .header(repo_label, home_label)
-        .to_string();
-    diff.lines()
-        .map(|l| {
-            let colored = if l.starts_with("+++") || l.starts_with("---") {
-                util::bold(l)
-            } else if l.starts_with('+') {
-                util::green(l)
-            } else if l.starts_with('-') {
-                util::red(l)
-            } else if l.starts_with("@@") {
-                util::cyan(l)
-            } else {
-                l.to_string()
-            };
-            colored + "\n"
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------- tests
@@ -1052,7 +808,9 @@ mod tests {
                 out: &mut out,
                 err: &mut err,
             };
-            let r = l.link(opts, &mut io).map(|res| res.counts);
+            // What the plan saw before applying (what `link` acted on).
+            let before = State::load(&self.home).and_then(|st| l.plan(&st));
+            let r = l.link(opts, &mut io).and(before).map(|p| p.counts());
             out.extend(err);
             (r, String::from_utf8(out).unwrap())
         }
@@ -1231,7 +989,9 @@ mod tests {
         assert!(t.home.join(".a").is_symlink());
         // restore: backup holds home content, target links to repo content
         assert_eq!(fs::read_to_string(t.home.join(".r")).unwrap(), "repo\n");
-        let backups: Vec<_> = fs::read_dir(util::backups_dir(&t.home)).unwrap().collect();
+        let backups: Vec<_> = fs::read_dir(state::dir(&t.home).join("backups"))
+            .unwrap()
+            .collect();
         assert_eq!(backups.len(), 1);
         let b = backups[0].as_ref().unwrap().path().join(".r");
         assert_eq!(fs::read_to_string(b).unwrap(), "home\n");
@@ -1417,13 +1177,5 @@ mod tests {
         assert!(t.home.join(".env.local").is_symlink());
 
         assert!(t.add(".x", "bad name", false).is_err());
-    }
-
-    #[test]
-    fn binary_diff_is_safe() {
-        let d = render_diff(b"a\0b", b"c", "repo/x", "~/x");
-        assert!(d.starts_with("Binary files"));
-        let d = render_diff(b"one\ntwo\n", b"one\nthree\n", "repo/x", "~/x");
-        assert!(d.contains("-two") && d.contains("+three"));
     }
 }

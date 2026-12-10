@@ -4,7 +4,7 @@
 Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
-- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `toml_edit` (already pulled in by `toml`), `globset`, `similar`, `anyhow`; `tempfile` dev-only).
+- Rust (edition 2024), single static-friendly binary named `dots`, minimal deps (`clap`, `serde`, `toml`, `globset`, `anyhow`; `tempfile` dev-only). Diffs come from system `git diff --no-index`.
 - Targets: macOS (`arm64`), Linux (`x86_64`, `arm64`).
 - Git operations via system `git` binary (`std::process::Command`), never `libgit2`/`git2` (preserves SSH agent, `gh` credential helper, `--autostash`, clean cross-compile).
 - Default dotfiles repo dir: `~/.files` (overridable via `--dir` or machine config).
@@ -14,9 +14,10 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Daily `dots` never installs. Installs run on `dots init` and `dots install`.
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
+- Code layout: flat `src/` with one module per concept (`manifest`, `config`, `state`, `linker`, `install`, `git`, `update`, `ui` for all terminal output, `util` for generic helpers); `src/commands/` holds one file per command intent plus their shared plumbing (`mod.rs`); `main.rs` only parses arguments and dispatches.
 - Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64 as static musl binaries) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
 - Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release; the maintainer merges the release PR to ship.
-- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
+- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts).
 
 ## §I
 
@@ -57,7 +58,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
 - `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
+- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited as text (comments/layout kept); the edit only counts if the result parses to exactly the old manifest plus the module, otherwise nothing is written and dots says what to add by hand. Atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
 - `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list each profile's modules/installs and `when` (● = this machine), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
@@ -70,14 +71,14 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Nothing to do → a single line (`✓ Up to date · 57 links`).
 - git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
 - Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
-- Errors and warnings go to stderr; colours only on a TTY and never with `NO_COLOR`.
+- Errors, warnings and questions go to stderr (results to stdout); colours only on a TTY and never with `NO_COLOR`.
 
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
 - V2: 3-phase link pipeline (Plan → Decide → Apply) guarantees zero mutations if any hard error exists (duplicate target across simultaneously active modules, foreign symlink, file-vs-dir conflict, non-dir ancestor, ancestor = dir symlink into `<repo>` (folded dir), target path inside `<repo>`).
 - V3: Decision collection completes for all regular-file conflicts before Apply begins — aborting (`[q]`, EOF, non-TTY without `--on-conflict`) leaves every file on disk untouched.
 - V4: Byte-identical regular files at target path are always silently healed to symlinks (even non-interactively) via atomic temp-symlink + `rename` in target dir.
-- V5: Diverging regular files show native unified diff (`similar`, colored on TTY, binary-safe); `[a]dopt` atomically updates repo file then atomically replaces target with symlink; `[r]estore` backs up target to `~/.local/state/dots/backups/<ts>/<rel>` before atomic symlink replacement; `[s]kip` leaves target untouched and excludes it from `managed_links`. Uppercase `A`/`R`/`S` apply adopt/restore/skip to all remaining conflicts.
+- V5: Diverging regular files show a unified diff (`git diff --no-index`, colored on TTY, binary-safe); `[a]dopt` atomically updates repo file then atomically replaces target with symlink; `[r]estore` backs up target to `~/.local/state/dots/backups/<ts>/<rel>` before atomic symlink replacement; `[s]kip` leaves target untouched and excludes it from `managed_links`. Uppercase `A`/`R`/`S` apply adopt/restore/skip to all remaining conflicts.
 - V6: Ownership check resolves symlink targets lexically (handling dangling links and macOS `/var` → `/private/var` canonicalization) so `dots` detects and normalizes existing relative Stow symlinks into `<repo>` and never deletes foreign symlinks or non-owned regular files during unlink.
 - V7: Unlinking (module deactivation, profile switch, deleted repo file) removes stale owned symlinks tracked in `state.toml` (plus files of every inactive module referenced by any profile on first migration run when `state.toml` is empty) and prunes empty parent directories up to — never removing — `$HOME` or `$HOME/.config`. `dots unlink` only touches links tracked in `state.toml` (never links dots did not create).
 - V8: Ignore matching skips files/dirs matching either full relative path or any path component from built-in (`.git`, `.gitkeep`, `.DS_Store`) or manifest `ignore` globs without descending into ignored directories.
@@ -93,7 +94,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V18: `dots unlink --copy` replaces every owned link atomically (temp copy in target dir + `rename`) with the repo file's bytes and mode; repo files untouched; dangling owned links are removed; foreign entries untouched (V6).
 - V19: (retired with T26.)
 - V20: `self-update` replaces the binary only after the archive's SHA-256 matches `SHA256SUMS` and the unpacked binary reports the expected `--version`; unpacked next to the binary, then one `rename`; any failure leaves the old binary byte-identical.
-- V21: `dots status` asks GitHub for the latest release at most once per 24 h (3 s timeout, silent on failure), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
+- V21: `dots status` asks GitHub for the latest release once per 24 h (3 s timeout, silent on failure; the check is stamped before the request, so only runs started at the same moment can both ask), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
 - V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
 
 ## §T
@@ -140,6 +141,9 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T39 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
 | T40 | x | `install.sh` one-liner (+ bootstrap `-s -- init <url>`), `dots self-update`, daily update hint in `dots status`; docs: Updating, systemd timer, mise | I.cli, V20, V21 |
 | T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
+| T42 | x | Structure: `src/commands/` one file per intent, `src/linker/add.rs` for `dots add config`; public items limited to what other modules use; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
+| T43 | x | Lean pass: diffs via `git diff --no-index` (drop `similar`), update check without lock file, `Selection::units` inlined; §C deps corrected | V5, V21 |
+| T44 | x | Drop `toml_edit`: `add module` edits `dots.toml` as text, verified by re-parsing | I.cli, V14 |
 
 ## §B
 | id | date | cause | fix |

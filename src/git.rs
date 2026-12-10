@@ -45,19 +45,31 @@ pub struct Pulled {
     pub notes: Vec<String>,
 }
 
-/// `git clone <url> <dir>`: quiet unless `-v` (prompts still reach the terminal).
-pub fn clone(url: &str, dir: &Path) -> Result<()> {
-    let mut c = Command::new("git");
-    c.arg("clone").arg(url).arg(dir);
+/// Runs a git command quietly unless `-v` (then with the terminal). Returns
+/// the captured stdout + stderr on success; on failure the error carries both.
+fn exec(mut c: Command, what: &str) -> Result<String> {
     if crate::ui::verbose() {
         let st = c.status().context("running git (is it installed?)")?;
         if !st.success() {
-            bail!("git clone {url} failed ({st})");
+            bail!("git {what} failed ({st})");
         }
-        return Ok(());
+        return Ok(String::new());
     }
     let out = c.output().context("running git (is it installed?)")?;
-    check(out, &format!("clone {url}")).map(|_| ())
+    let both = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    check(out, what)?;
+    Ok(both)
+}
+
+/// `git clone <url> <dir>` (prompts still reach the terminal).
+pub fn clone(url: &str, dir: &Path) -> Result<()> {
+    let mut c = Command::new("git");
+    c.arg("clone").arg(url).arg(dir);
+    exec(c, &format!("clone {url}")).map(drop)
 }
 
 /// Files changed, insertions, deletions of a commit.
@@ -82,6 +94,51 @@ fn parse_shortstat(s: &str) -> Stat {
         }
     }
     st
+}
+
+/// Unified diff of two files via `git diff --no-index`, independent of the
+/// user's git config (plain Myers, 3 lines of context, no function names in
+/// hunk headers): the hunks, or `None` for binary or non-UTF-8 files.
+pub fn diff_files(a: &Path, b: &Path) -> Result<Option<String>> {
+    let out = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args([
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-indent-heuristic",
+            "--",
+        ])
+        .arg(a)
+        .arg(b)
+        .output()
+        .context("running git (is it installed?)")?;
+    // Exit 1 = the files differ.
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        bail!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let Ok(text) = String::from_utf8(out.stdout) else {
+        return Ok(None);
+    };
+    if text.lines().any(|l| l.starts_with("Binary files")) {
+        return Ok(None);
+    }
+    Ok(Some(
+        text.lines()
+            .skip_while(|l| !l.starts_with("@@"))
+            .map(|l| match l.strip_prefix("@@").and_then(|r| r.find("@@")) {
+                // `@@ -1,2 +1,2 @@ fn main() {` → `@@ -1,2 +1,2 @@`
+                Some(end) => format!("{}\n", &l[..end + 4]),
+                None => format!("{l}\n"),
+            })
+            .collect(),
+    ))
 }
 
 /// Short host name for default commit messages.
@@ -129,32 +186,11 @@ impl Git {
         check(out, &args.join(" "))
     }
 
-    /// Quiet unless `-v` (then inherit stdio). Returns the captured stdout +
-    /// stderr on success; on failure the error carries both.
+    /// Quiet unless `-v`; see `exec`.
     fn run(&self, args: &[&str]) -> Result<String> {
-        if !crate::ui::verbose() {
-            let out = self
-                .cmd()
-                .args(args)
-                .output()
-                .context("running git (is it installed?)")?;
-            let both = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            check(out, &args.join(" "))?;
-            return Ok(both);
-        }
-        let st = self
-            .cmd()
-            .args(args)
-            .status()
-            .context("running git (is it installed?)")?;
-        if !st.success() {
-            bail!("git {} failed ({st})", args.join(" "));
-        }
-        Ok(String::new())
+        let mut c = self.cmd();
+        c.args(args);
+        exec(c, &args.join(" "))
     }
 
     fn ok(&self, args: &[&str]) -> bool {
@@ -178,7 +214,7 @@ impl Git {
         self.read(&["init", "-b", "main"]).map(|_| ())
     }
 
-    pub fn remotes(&self) -> Result<Vec<String>> {
+    fn remotes(&self) -> Result<Vec<String>> {
         Ok(self
             .read(&["remote"])?
             .lines()
@@ -199,7 +235,7 @@ impl Git {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn has_commits(&self) -> bool {
+    fn has_commits(&self) -> bool {
         self.ok(&["rev-parse", "--verify", "-q", "HEAD"])
     }
 
@@ -467,6 +503,43 @@ mod tests {
         std::fs::write(bdir.join("f"), "mine\n").unwrap();
         let e = b.pull().unwrap_err().to_string();
         assert!(e.contains("conflicts in f"), "{e}");
+    }
+
+    #[test]
+    fn diff_files_text_and_binary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("c"),
+        );
+        std::fs::write(&a, "one\ntwo\n").unwrap();
+        std::fs::write(&b, "one\nthree\n").unwrap();
+        std::fs::write(&c, b"a\0b").unwrap();
+        let (x, y) = (tmp.path().join("x"), tmp.path().join("y"));
+        std::fs::write(&x, b"\xff\n").unwrap();
+        std::fs::write(&y, b"\xfe\n").unwrap();
+        assert_eq!(
+            diff_files(&x, &y).unwrap(),
+            None,
+            "non-UTF-8 counts as binary"
+        );
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(
+            d.starts_with("@@") && d.contains("-two\n") && d.contains("+three\n"),
+            "{d}"
+        );
+        // no function name after the hunk range
+        let body: String = (1..=12).map(|i| format!("  line{i}\n")).collect();
+        std::fs::write(&a, format!("fn f() {{\n{body}}}\n")).unwrap();
+        std::fs::write(
+            &b,
+            format!("fn f() {{\n{}}}\n", body.replace("line9", "LINE9")),
+        )
+        .unwrap();
+        let d = diff_files(&a, &b).unwrap().unwrap();
+        assert!(d.lines().next().unwrap().ends_with(" @@"), "{d}");
+        assert_eq!(diff_files(&a, &c).unwrap(), None);
     }
 
     #[test]
