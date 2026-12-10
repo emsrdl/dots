@@ -50,10 +50,21 @@ brew = ["fish", "neovim", "cask:ghostty"]
 ## Install
 
 ```bash
-brew install emsrdl/tap/dots
+brew install emsrdl/tap/dots                                              # macOS (or Linux with Homebrew)
+curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh   # Linux, macOS: ~/.local/bin, no root
+```
+
+The script picks the release for your OS and CPU and checks it against the release's `SHA256SUMS` before installing. Set up a new machine in one line:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh -s -- init git@github.com:you/dotfiles.git
 ```
 
 Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`.
+
+### Updating
+
+`dots self-update` (Homebrew: `brew upgrade dots`). `dots status` mentions a new release, checked at most once a day; `DOTS_NO_UPDATE_CHECK=1` turns that off. Automatic updates on a server: see the [guide](docs/guide.md#updating).
 
 ## Start
 

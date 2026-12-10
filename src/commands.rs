@@ -361,6 +361,9 @@ pub fn cmd_status(app: &App) -> Result<()> {
     if !app.cfg.installs {
         row("mode", "links only (installs = false)");
     }
+    if let Some(h) = crate::update::hint(&app.home) {
+        row("update", &h);
+    }
     if ui::verbose() {
         row(
             "config",
