@@ -94,7 +94,7 @@ struct RawProfile {
     installs: Vec<String>,
 }
 
-pub fn valid_name(s: &str) -> bool {
+fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -507,7 +507,7 @@ impl Ignore {
 
 /// First line of generated manifests: editor completion and validation
 /// (Taplo / Even Better TOML).
-pub const SCHEMA_LINE: &str =
+const SCHEMA_LINE: &str =
     "#:schema https://raw.githubusercontent.com/emsrdl/dots/main/schema.json\n";
 
 pub fn greenfield_manifest() -> String {

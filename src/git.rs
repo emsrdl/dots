@@ -169,7 +169,7 @@ impl Git {
         self.read(&["init", "-b", "main"]).map(|_| ())
     }
 
-    pub fn remotes(&self) -> Result<Vec<String>> {
+    fn remotes(&self) -> Result<Vec<String>> {
         Ok(self
             .read(&["remote"])?
             .lines()
@@ -190,7 +190,7 @@ impl Git {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn has_commits(&self) -> bool {
+    fn has_commits(&self) -> bool {
         self.ok(&["rev-parse", "--verify", "-q", "HEAD"])
     }
 

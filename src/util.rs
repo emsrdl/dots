@@ -233,7 +233,7 @@ pub fn canonicalize_parent(p: &Path) -> PathBuf {
 
 /// (year, month, day, hour, minute, second) in UTC for a Unix timestamp.
 /// Days→civil via Howard Hinnant's algorithm (avoids a chrono dependency).
-pub fn civil_utc(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+fn civil_utc(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (h, mi, s) = (
@@ -262,13 +262,13 @@ pub fn now_secs() -> u64 {
 }
 
 /// `YYYYMMDD-HHMMSS` — backup directory names.
-pub fn timestamp_compact_at(secs: u64) -> String {
+fn timestamp_compact_at(secs: u64) -> String {
     let (y, m, d, h, mi, s) = civil_utc(secs);
     format!("{y:04}{m:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
 /// `YYYY-MM-DD HH:MM UTC` — default commit messages.
-pub fn timestamp_human_at(secs: u64) -> String {
+fn timestamp_human_at(secs: u64) -> String {
     let (y, m, d, h, mi, _) = civil_utc(secs);
     format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02} UTC")
 }

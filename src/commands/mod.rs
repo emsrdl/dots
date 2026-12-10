@@ -171,7 +171,7 @@ fn print_link_preview(res: &LinkResult) {
     for c in &res.conflicts {
         eprintln!("{c}");
     }
-    if res.counts.conflict > 0 {
+    if !res.conflicts.is_empty() {
         eprintln!(
             "  {}",
             ui::dim("decide with `dots link` in a terminal, or --on-conflict adopt|restore")

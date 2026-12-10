@@ -172,7 +172,7 @@ fn is_root() -> bool {
         .unwrap_or(false)
 }
 
-pub fn brewfile(brew: &[String], cask: &[String]) -> String {
+fn brewfile(brew: &[String], cask: &[String]) -> String {
     let mut s = String::new();
     for b in brew {
         s.push_str(&format!("brew {b:?}\n"));

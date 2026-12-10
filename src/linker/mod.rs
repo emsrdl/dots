@@ -1,4 +1,4 @@
-//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `add` (V11) and `unlink`.
+//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`.
 //!
 //! - Plan: read-only classification of every target + stale links + hard errors.
 //! - Decide: collect every conflict decision up front (V3); abort = untouched disk.
@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use similar::TextDiff;
 
-use crate::manifest::{Ignore, MODULES_DIR, Manifest, module_dir};
+use crate::manifest::{Ignore, Manifest, module_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
 use crate::util;
@@ -43,12 +43,12 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub struct Item {
     pub rel: PathBuf,
-    pub src: PathBuf,
+    src: PathBuf,
     pub action: Action,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Choice {
+enum Choice {
     Adopt,
     Restore,
     Skip,
@@ -58,21 +58,21 @@ pub enum Choice {
 pub struct Plan {
     pub items: Vec<Item>,
     /// Owned symlinks no longer desired (rel to `$HOME`).
-    pub unlinks: Vec<PathBuf>,
+    unlinks: Vec<PathBuf>,
     /// State entries that are no longer owned links: drop from state, never touch.
-    pub forget: Vec<PathBuf>,
+    forget: Vec<PathBuf>,
     pub errors: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
-    pub ok: usize,
-    pub create: usize,
-    pub normalize: usize,
-    pub heal: usize,
+    ok: usize,
+    create: usize,
+    normalize: usize,
+    heal: usize,
     pub conflict: usize,
-    pub unlink: usize,
-    pub errors: usize,
+    unlink: usize,
+    errors: usize,
 }
 
 impl Counts {
@@ -102,12 +102,11 @@ impl Counts {
 /// What a link run did (or, dry, would do).
 #[derive(Debug, Default)]
 pub struct LinkResult {
-    pub counts: Counts,
     /// Links that exist (or would) afterwards.
-    pub total: usize,
-    pub changes: Vec<(Mark, String)>,
+    total: usize,
+    changes: Vec<(Mark, String)>,
     /// Links that were already right (listed with `-v`).
-    pub unchanged: Vec<String>,
+    unchanged: Vec<String>,
     /// Dry run: rendered conflicts (`!` line + diff).
     pub conflicts: Vec<String>,
 }
@@ -188,6 +187,8 @@ pub struct Linker<'a> {
     ignore: Ignore,
     repo_c: PathBuf,
 }
+
+mod add;
 
 use crate::ui::tilde_rel as tilde;
 
@@ -376,7 +377,7 @@ impl<'a> Linker<'a> {
         )
     }
 
-    pub fn diff(&self, it: &Item) -> Result<String> {
+    fn diff(&self, it: &Item) -> Result<String> {
         let repo = fs::read(&it.src)?;
         let home = fs::read(self.home.join(&it.rel))?;
         Ok(render_diff(
@@ -388,7 +389,7 @@ impl<'a> Linker<'a> {
     }
 
     /// V3: every decision is collected before anything is applied.
-    pub fn decide(
+    fn decide(
         &self,
         plan: &Plan,
         mode: OnConflict,
@@ -463,7 +464,7 @@ impl<'a> Linker<'a> {
 
     // ------------------------------------------------------------ apply
 
-    pub fn apply(
+    fn apply(
         &self,
         plan: &Plan,
         choices: &BTreeMap<PathBuf, Choice>,
@@ -542,7 +543,6 @@ impl<'a> Linker<'a> {
     pub fn preview(&self, plan: &Plan) -> LinkResult {
         let counts = plan.counts();
         let mut res = LinkResult {
-            counts,
             total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
             ..LinkResult::default()
         };
@@ -565,7 +565,7 @@ impl<'a> Linker<'a> {
     }
 
     /// `nothing changed, 2 problems:` + one line per hard error (V2).
-    pub fn problems(plan: &Plan) -> String {
+    fn problems(plan: &Plan) -> String {
         format!(
             "nothing changed, {}:\n{}",
             ui::count(plan.errors.len(), "problem", "problems"),
@@ -653,157 +653,6 @@ impl<'a> Linker<'a> {
         }
         Ok(done)
     }
-
-    // ------------------------------------------------------------ add (V11)
-
-    pub fn add(&self, path: &Path, module: &str, force: bool, io: &mut Io) -> Result<()> {
-        if !self.active.iter().any(|a| a == module) {
-            bail!(
-                "module `{module}` is not active on this machine (active: {}); add it with `dots add module {module} --profile <profile>`",
-                if self.active.is_empty() {
-                    "none".to_string()
-                } else {
-                    self.active.join(", ")
-                }
-            );
-        }
-        let abs = util::expand_path(path, self.home)?;
-        let rel = match abs.strip_prefix(self.home) {
-            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
-            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
-        };
-        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
-            bail!("{} is inside the repo; refusing", abs.display());
-        }
-        if abs.starts_with(state::dir(self.home)) {
-            bail!("{} is dots' own state; refusing", abs.display());
-        }
-        let md = fs::symlink_metadata(&abs).with_context(|| format!("{}", abs.display()))?;
-        if md.file_type().is_symlink() {
-            if self.owned(&abs) {
-                bail!("{} is already managed by dots", tilde(&rel));
-            }
-            bail!(
-                "{} is a symlink pointing outside the repo; refusing",
-                tilde(&rel)
-            );
-        }
-
-        let mroot = module_dir(self.repo, module);
-        let ig = &self.ignore;
-
-        let mut files = Vec::new();
-        if md.is_dir() {
-            let mut all = Vec::new();
-            walk(self.home, &rel, ig, &mut all)?;
-            for r in all {
-                let p = self.home.join(&r);
-                let fmd = fs::symlink_metadata(&p)?;
-                if fmd.is_file() {
-                    files.push(r);
-                } else if fmd.file_type().is_symlink() && self.owned(&p) {
-                    // already managed: nothing to do
-                } else {
-                    writeln!(
-                        io.err,
-                        "{}",
-                        ui::warn(&format!("skipped {} (symlink or special file)", tilde(&r)))
-                    )?;
-                }
-            }
-        } else if md.is_file() {
-            files.push(rel.clone());
-        } else {
-            bail!("{} is a special file; refusing", tilde(&rel));
-        }
-        if !force {
-            let local = machine_local()?;
-            if md.is_file() && local(&rel) {
-                bail!(
-                    "{} is a machine-local file (local.* / *.local); keep it out of the repo, or use --force",
-                    tilde(&rel)
-                );
-            }
-            for r in files.iter().filter(|r| local(r)) {
-                writeln!(
-                    io.out,
-                    "  {} {} {}",
-                    ui::dim("kept out:"),
-                    tilde(r),
-                    ui::dim("(machine-local)")
-                )?;
-            }
-            files.retain(|r| !local(r));
-        }
-        if files.is_empty() {
-            bail!("nothing to add under {}", tilde(&rel));
-        }
-
-        let collisions: Vec<String> = files
-            .iter()
-            .filter(|r| fs::symlink_metadata(mroot.join(r)).is_ok())
-            .map(|r| format!("  {}", self.repo_label(&mroot.join(r))))
-            .collect();
-        if !collisions.is_empty() {
-            bail!(
-                "already present in the repo; refusing:\n{}",
-                collisions.join("\n")
-            );
-        }
-
-        let sus = suspicious(self.home, &files)?;
-        if !sus.is_empty() && !force {
-            for s in &sus {
-                writeln!(io.err, "{}", ui::warn(s))?;
-            }
-            if !io.interactive {
-                bail!(
-                    "nothing changed: possible secrets or large files (add --force to add anyway)"
-                );
-            }
-            if !io.confirm("Add anyway?", false)? {
-                bail!("aborted, nothing changed");
-            }
-        }
-
-        let mut state = State::load(self.home)?;
-        let res = self.add_files(&files, &mroot, &mut state);
-        state.save(self.home)?;
-        res?;
-        writeln!(
-            io.out,
-            "{}",
-            ui::done(&format!(
-                "Moved {} to {}/{module} ({})",
-                tilde(&rel),
-                MODULES_DIR,
-                ui::count(files.len(), "file", "files")
-            ))
-        )?;
-        if ui::verbose() {
-            for f in &files {
-                writeln!(io.out, "{}", ui::item(Mark::New, &tilde(f)))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn add_files(&self, files: &[PathBuf], mroot: &Path, state: &mut State) -> Result<()> {
-        for rel in files {
-            let src = self.home.join(rel);
-            let dest = mroot.join(rel);
-            if let Some(p) = dest.parent() {
-                fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))?;
-            }
-            // copy (keeps mode) then atomically swap the original for a link:
-            // a crash in between leaves the original intact.
-            fs::copy(&src, &dest)
-                .with_context(|| format!("copying {} -> {}", src.display(), dest.display()))?;
-            symlink_atomic(&dest, &src)?;
-            state.managed_links.insert(rel.clone());
-        }
-        Ok(())
-    }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -861,43 +710,8 @@ fn prune(mut dir: &Path, home: &Path) {
     }
 }
 
-const SUSPICIOUS: &[&str] = &[
-    ".env*",
-    "hosts.yml",
-    "*.db",
-    "*.sqlite",
-    "id_rsa*",
-    "id_ed25519*",
-    "cache",
-];
-const MAX_SIZE: u64 = 1024 * 1024;
-
-/// File names of per-machine overrides (`~/.gitconfig.local`, `~/.config/fish/local.fish`)
-/// that a shared config includes; they must never be moved into the repo.
-const MACHINE_LOCAL: &[&str] = &["local.*", "?*.local"];
-
-fn machine_local() -> Result<impl Fn(&Path) -> bool> {
-    let ig = Ignore::new(MACHINE_LOCAL)?;
-    Ok(move |rel: &Path| rel.file_name().is_some_and(|n| ig.is_ignored(Path::new(n))))
-}
-
-fn suspicious(home: &Path, files: &[PathBuf]) -> Result<Vec<String>> {
-    let ig = Ignore::new(SUSPICIOUS)?;
-    let mut out = Vec::new();
-    for rel in files {
-        if ig.is_ignored(rel) {
-            out.push(format!("{} looks like a secret or cache file", tilde(rel)));
-        }
-        let size = fs::metadata(home.join(rel))?.len();
-        if size > MAX_SIZE {
-            out.push(format!("{} is large ({} KiB)", tilde(rel), size / 1024));
-        }
-    }
-    Ok(out)
-}
-
 /// Unified diff repo → home; binary-safe; colored when stdout is a TTY.
-pub fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str) -> String {
+fn render_diff(repo: &[u8], home: &[u8], repo_label: &str, home_label: &str) -> String {
     let text = match (std::str::from_utf8(repo), std::str::from_utf8(home)) {
         (Ok(a), Ok(b)) if !a.contains('\0') && !b.contains('\0') => Some((a, b)),
         _ => None,
@@ -1008,7 +822,9 @@ mod tests {
                 out: &mut out,
                 err: &mut err,
             };
-            let r = l.link(opts, &mut io).map(|res| res.counts);
+            // What the plan saw before applying (what `link` acted on).
+            let before = State::load(&self.home).and_then(|st| l.plan(&st));
+            let r = l.link(opts, &mut io).and(before).map(|p| p.counts());
             out.extend(err);
             (r, String::from_utf8(out).unwrap())
         }

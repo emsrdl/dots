@@ -11,7 +11,7 @@ use anyhow::Result;
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 /// Changed links listed under a summary unless `-v`.
-pub const MAX_ITEMS: usize = 10;
+const MAX_ITEMS: usize = 10;
 
 pub fn set_verbose(v: bool) {
     VERBOSE.store(v, Ordering::Relaxed);
@@ -159,7 +159,7 @@ pub fn stdout_is_tty() -> bool {
 }
 
 /// Color only on a TTY and when `NO_COLOR` is unset (https://no-color.org).
-pub fn color_enabled() -> bool {
+fn color_enabled() -> bool {
     stdout_is_tty() && env::var_os("NO_COLOR").is_none()
 }
 
@@ -177,7 +177,7 @@ pub fn red(s: &str) -> String {
 pub fn green(s: &str) -> String {
     paint("32", s)
 }
-pub fn yellow(s: &str) -> String {
+fn yellow(s: &str) -> String {
     paint("33", s)
 }
 pub fn cyan(s: &str) -> String {

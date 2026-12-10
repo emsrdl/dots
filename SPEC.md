@@ -141,7 +141,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T39 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
 | T40 | x | `install.sh` one-liner (+ bootstrap `-s -- init <url>`), `dots self-update`, daily update hint in `dots status`; docs: Updating, systemd timer, mise | I.cli, V20, V21 |
 | T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
-| T42 | x | Structure: `src/commands/` one file per intent; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
+| T42 | x | Structure: `src/commands/` one file per intent, `src/linker/add.rs` for `dots add config`; public items limited to what other modules use; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
 
 ## §B
 | id | date | cause | fix |

@@ -54,7 +54,7 @@ impl Config {
     }
 
     /// The file `dots init` writes once; afterwards it belongs to the user.
-    pub fn render(&self, home: &Path) -> String {
+    fn render(&self, home: &Path) -> String {
         let repo = ui::tilde(&self.repo, home);
         let profiles = Value::Array(
             self.profiles
