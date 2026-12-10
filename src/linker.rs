@@ -255,10 +255,8 @@ impl<'a> Linker<'a> {
         let mut plan = Plan::default();
         let mut desired: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
         for name in self.active {
+            // A missing folder is reported by `Manifest::lint`.
             let Some(files) = self.module_files(name)? else {
-                plan.warnings.push(format!(
-                    "module `{name}`: folder `{MODULES_DIR}/{name}/` is missing"
-                ));
                 continue;
             };
             for rel in files {

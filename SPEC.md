@@ -57,8 +57,9 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts (+ every pending change with `-v`), git status.
 - `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
 - `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
-- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`). `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
+- `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited in place (comments/layout kept) and re-validated before an atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
+- `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list each profile's modules/installs and `when` (● = this machine), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 - `dots self-update` — replace this binary with the latest GitHub release (system `curl`, `sha256sum`/`shasum`, `tar`; latest = `/releases/latest` redirect). Homebrew/cargo installs: only print `brew upgrade dots` / `cargo install … --force`.
 - `install.sh` (repo root): `curl … | sh [-s -- <dots args>]` — release for `uname -s`/`-m`, verified against `SHA256SUMS`, atomically installed to `$DOTS_INSTALL_DIR` (default `~/.local/bin`); `DOTS_VERSION` pins; trailing args run `dots <args>` with the terminal as stdin.
@@ -93,6 +94,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V19: (retired with T26.)
 - V20: `self-update` replaces the binary only after the archive's SHA-256 matches `SHA256SUMS` and the unpacked binary reports the expected `--version`; unpacked next to the binary, then one `rename`; any failure leaves the old binary byte-identical.
 - V21: `dots status` asks GitHub for the latest release at most once per 24 h (3 s timeout, silent on failure), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
+- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
 
 ## §T
 | id | status | task | cites |
@@ -137,6 +139,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T38 | x | `schema.json` for `dots.toml` (Taplo / Even Better TOML); `dots init` writes the `#:schema` line | I.manifest |
 | T39 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
 | T40 | x | `install.sh` one-liner (+ bootstrap `-s -- init <url>`), `dots self-update`, daily update hint in `dots status`; docs: Updating, systemd timer, mise | I.cli, V20, V21 |
+| T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
 
 ## §B
 | id | date | cause | fix |

@@ -91,6 +91,8 @@ enum Cmd {
     Config,
     /// Update dots to the latest release (Homebrew: `brew upgrade dots`)
     SelfUpdate,
+    /// Check dots.toml and whether linking works on this machine (changes nothing)
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -193,6 +195,7 @@ fn run() -> Result<()> {
         ),
         Cmd::Config => cmd_config(),
         Cmd::SelfUpdate => update::self_update(),
+        Cmd::Check => cmd_check(dir),
         Cmd::Install { dry } => cmd_install(&App::load(dir)?, dry.dry),
         Cmd::Link { dry, on_conflict } => cmd_link(
             &App::load(dir)?,

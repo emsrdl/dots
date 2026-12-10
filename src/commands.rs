@@ -42,20 +42,11 @@ impl App {
     }
 
     fn manifest(&self) -> Result<Manifest> {
-        if !self.repo.join(MANIFEST).is_file() {
-            bail!("no {MANIFEST} in {}", self.repo.display());
-        }
-        Manifest::load(&self.repo)
+        load_manifest(&self.repo, Some(&self.cfg.profiles))
     }
 
-    /// V15: profiles come from the config verbatim.
     fn selection(&self, m: &Manifest) -> Result<Selection> {
-        m.select(&self.cfg.profiles).with_context(|| {
-            format!(
-                "in {} (edit with `dots config`)",
-                util::config_path(&self.home).display()
-            )
-        })
+        select(m, &self.cfg.profiles, &self.home)
     }
 
     fn link(&self, m: &Manifest, sel: &Selection, opts: LinkOpts) -> Result<LinkResult> {
@@ -86,13 +77,50 @@ impl App {
     }
 }
 
-fn warn_orphan(script: &str) {
-    eprintln!(
-        "{}",
-        ui::warn(&format!(
-            "{script} never runs: no module or install has that name"
-        ))
-    );
+/// Loads and validates `dots.toml` (V14); every command that reads it shows
+/// the V22 warnings, on stderr. `machine`: see `Manifest::lint`.
+fn load_manifest(repo: &Path, machine: Option<&[String]>) -> Result<Manifest> {
+    if !repo.join(MANIFEST).is_file() {
+        bail!("no {MANIFEST} in {}", repo.display());
+    }
+    let m = Manifest::load(repo)?;
+    for w in m.lint(repo, machine) {
+        eprintln!("{}", ui::warn(&w));
+    }
+    Ok(m)
+}
+
+/// V15: a machine's profiles come from its config verbatim.
+fn select(m: &Manifest, profiles: &[String], home: &Path) -> Result<Selection> {
+    m.select(profiles).with_context(|| {
+        format!(
+            "in {} (edit with `dots config`)",
+            util::config_path(home).display()
+        )
+    })
+}
+
+/// Conflicts, warnings and hard errors of a link plan, on stderr.
+fn report_plan(lp: &linker::Plan, home: &Path) {
+    for it in lp
+        .items
+        .iter()
+        .filter(|i| i.action == linker::Action::Conflict)
+    {
+        eprintln!(
+            "{}",
+            ui::warn(&format!(
+                "{} differs from the repo; `dots` will ask what to do",
+                ui::tilde(&home.join(&it.rel), home)
+            ))
+        );
+    }
+    for w in &lp.warnings {
+        eprintln!("{}", ui::warn(w));
+    }
+    for e in &lp.errors {
+        eprintln!("{}", ui::fail(e));
+    }
 }
 
 fn read_line() -> Result<String> {
@@ -284,9 +312,6 @@ pub fn cmd_install(app: &App, dry: bool) -> Result<()> {
     }
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    for o in install::orphan_scripts(&m, &app.repo) {
-        warn_orphan(&o);
-    }
     app.install(&m, &sel, dry)
 }
 
@@ -391,28 +416,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
             print!("{}", ui::indent(&git_status));
         }
     }
-    for it in lp
-        .items
-        .iter()
-        .filter(|i| i.action == linker::Action::Conflict)
-    {
-        eprintln!(
-            "{}",
-            ui::warn(&format!(
-                "{} differs from the repo",
-                ui::tilde(&app.home.join(&it.rel), &app.home)
-            ))
-        );
-    }
-    for e in &lp.errors {
-        eprintln!("{}", ui::fail(e));
-    }
-    for w in &lp.warnings {
-        eprintln!("{}", ui::warn(w));
-    }
-    for o in install::orphan_scripts(&m, &app.repo) {
-        warn_orphan(&o);
-    }
+    report_plan(&lp, &app.home);
     Ok(())
 }
 
@@ -492,7 +496,7 @@ pub fn cmd_init(
         return Ok(());
     }
 
-    let m = Manifest::load(&repo)?;
+    let m = load_manifest(&repo, None)?;
     let interactive = util::stdin_is_tty() && !yes;
     let mut profiles = if flag_profiles.is_empty() {
         m.suggest(Os::current(), &util::has_cmd)
@@ -588,12 +592,6 @@ fn move_into_modules(repo: &Path, names: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn validate_config(app: &App) -> Result<()> {
-    let m = app.manifest()?;
-    app.selection(&m)?;
-    Ok(())
-}
-
 pub fn cmd_config() -> Result<()> {
     let home = util::home()?;
     let path = util::config_path(&home);
@@ -619,11 +617,10 @@ pub fn cmd_config() -> Result<()> {
         print!("{}", fs::read_to_string(&path)?);
     }
     let app = App::load(None)?;
-    if let Ok(m) = app.manifest() {
-        let names = m.profile_names();
-        println!("{}", util::dim(&format!("# available profiles: {names}")));
-    }
-    validate_config(&app)?;
+    let m = app.manifest()?;
+    let names = m.profile_names();
+    println!("{}", util::dim(&format!("# available profiles: {names}")));
+    app.selection(&m)?;
     println!("{}", ui::done("Config is valid"));
     Ok(())
 }
@@ -669,26 +666,49 @@ pub fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
 pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
     let path = app.repo.join(MANIFEST);
     let src = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let out = manifest::add_module_to(&src, name, profile)?;
+    let listed_in: Vec<String> = Manifest::parse(&src)?
+        .profiles
+        .into_iter()
+        .filter(|(_, p)| p.modules.iter().any(|m| m == name))
+        .map(|(n, _)| n)
+        .collect();
+    // Already listed in a profile (no --profile): only the folder is missing.
+    let edited = if profile.is_none() && !listed_in.is_empty() {
+        None
+    } else {
+        Some(manifest::add_module_to(&src, name, profile)?)
+    };
     let dir = module_dir(&app.repo, name);
     if dir.exists() && !dir.is_dir() {
         bail!("{} exists and is not a folder", dir.display());
     }
     let created = !dir.exists();
+    if edited.is_none() && !created {
+        bail!("module {name} already exists ({MODULES_DIR}/{name}/)");
+    }
     if created {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join(".gitkeep"), "")?;
     }
-    util::write_atomic(&path, out.as_bytes())?;
-    let p = profile.unwrap_or(name);
-    let what = match (created, profile) {
-        (true, Some(_)) => format!("Created {MODULES_DIR}/{name} and added it to profile {p}"),
-        (false, Some(_)) => format!("Added module {name} to profile {p}"),
-        (true, None) => format!("Created {MODULES_DIR}/{name} and profile {p}"),
-        (false, None) => format!("Created profile {p} for {MODULES_DIR}/{name}"),
+    if let Some(out) = &edited {
+        util::write_atomic(&path, out.as_bytes())?;
+    }
+    let profiles = match (&edited, profile) {
+        (None, _) => listed_in,
+        (Some(_), p) => vec![p.unwrap_or(name).to_string()],
+    };
+    let p = profiles.join(", ");
+    let what = match (edited.is_some(), created, profile) {
+        (false, _, _) => format!("Created {MODULES_DIR}/{name} (in profile {p})"),
+        (true, true, Some(_)) => {
+            format!("Created {MODULES_DIR}/{name} and added it to profile {p}")
+        }
+        (true, false, Some(_)) => format!("Added module {name} to profile {p}"),
+        (true, true, None) => format!("Created {MODULES_DIR}/{name} and profile {p}"),
+        (true, false, None) => format!("Created profile {p} for {MODULES_DIR}/{name}"),
     };
     println!("{}", ui::done(&what));
-    if app.cfg.profiles.iter().any(|x| x == p) {
+    if profiles.iter().any(|x| app.cfg.profiles.contains(x)) {
         println!(
             "  {}",
             util::dim(&format!("next: dots add config <path> -m {name}"))
@@ -701,6 +721,86 @@ pub fn cmd_add_module(app: &App, name: &str, profile: Option<&str>) -> Result<()
             ))
         );
     }
+    Ok(())
+}
+
+/// `dots check`: is `dots.toml` valid, which profile uses what, and would
+/// linking work on this machine? Read-only; works before `dots init`.
+pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
+    let home = util::home()?;
+    let cfg = Config::load(&home)?;
+    let repo = match (dir, &cfg) {
+        (Some(d), _) => util::expand_path(d, &home)?,
+        (None, Some(c)) => c.repo.clone(),
+        (None, None) => util::default_repo(&home),
+    };
+    let m = load_manifest(&repo, None)?;
+    let mine: &[String] = cfg.as_ref().map_or(&[], |c| &c.profiles);
+    println!(
+        "{}",
+        ui::done(&format!(
+            "{} is valid · {}, {}, {}",
+            ui::tilde(&repo.join(MANIFEST), &home),
+            ui::count(m.profiles.len(), "profile", "profiles"),
+            ui::count(m.all_modules().len(), "module", "modules"),
+            ui::count(m.installs.len(), "install", "installs"),
+        ))
+    );
+
+    let uses = |p: &manifest::Profile| {
+        let mut v: Vec<&str> = p.modules.iter().map(String::as_str).collect();
+        v.extend(p.installs.iter().map(String::as_str));
+        v.join(", ")
+    };
+    let wn = m
+        .profiles
+        .keys()
+        .map(|k| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    let wu = m
+        .profiles
+        .values()
+        .map(|p| uses(p).chars().count())
+        .max()
+        .unwrap_or(0);
+    for (name, p) in &m.profiles {
+        let mark = if mine.contains(name) { "●" } else { " " };
+        let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
+        println!(
+            "  {mark} {name:<wn$}  {:<wu$}  {}",
+            uses(p),
+            util::dim(&when)
+        );
+    }
+    if cfg.is_some() {
+        println!("  {}", util::dim("● this machine"));
+    }
+
+    let Some(cfg) = cfg else {
+        println!(
+            "{}",
+            util::dim("This machine is not set up yet: `dots init` links it")
+        );
+        return Ok(());
+    };
+    let sel = select(&m, &cfg.profiles, &home)?;
+    let st = state::State::load(&home)?;
+    let lp = Linker::new(&home, &repo, &m, &sel.modules).plan(&st)?;
+    report_plan(&lp, &home);
+    if !lp.errors.is_empty() {
+        bail!(
+            "linking on this machine would fail: {} (nothing changed)",
+            ui::count(lp.errors.len(), "problem", "problems")
+        );
+    }
+    println!(
+        "{}",
+        ui::done(&format!(
+            "Linking on this machine works · {}",
+            lp.counts().pending()
+        ))
+    );
     Ok(())
 }
 
