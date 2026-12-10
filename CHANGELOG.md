@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/emsrdl/dots/compare/v0.5.0...v0.5.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* keep --help compact; value descriptions only in completions ([#29](https://github.com/emsrdl/dots/issues/29)) ([9e0f743](https://github.com/emsrdl/dots/commit/9e0f7434c8656f29080472454940ba7670613e6a))
+
 ## [0.5.0](https://github.com/emsrdl/dots/compare/v0.4.0...v0.5.0) (2026-12-10)
 
 
