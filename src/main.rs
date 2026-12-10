@@ -23,11 +23,10 @@ use crate::linker::{LinkOpts, OnConflict};
 #[command(
     name = "dots",
     version,
-    about = "Dotfiles via file-level symlinks, profiles, installs, and 1-command git sync",
-    after_help = "Without a command, `dots` syncs: pull, link, commit, ask to push."
+    about = "Dotfiles as plain folders: file-level symlinks, profiles, packages, one-command git sync"
 )]
 struct Cli {
-    /// Dotfiles repo (default: `repo` from the machine config)
+    /// Your dotfiles repo with the config files (default: `repo` from the machine config)
     #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
     dir: Option<PathBuf>,
 
@@ -38,13 +37,16 @@ struct Cli {
     #[command(subcommand)]
     cmd: Option<Cmd>,
 
-    #[command(flatten)]
+    #[command(
+        flatten,
+        next_help_heading = "Sync (`dots` without a command: pull, link, commit, ask to push)"
+    )]
     sync: SyncArgs,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Set up this machine once: clone <url>, adopt an existing repo, or start fresh
+    /// Set up this machine once: clone <url>, use an existing ~/.files, or start fresh
     Init {
         /// Dotfiles repo to clone (git URL or path); without it, use or create ~/.files
         #[arg(value_hint = ValueHint::Url)]
@@ -58,7 +60,7 @@ enum Cmd {
         /// Accept suggestions without asking
         #[arg(short = 'y', long)]
         yes: bool,
-        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
         // Value docs only in completions; shown in --help they switch it to the long layout.
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
@@ -68,11 +70,11 @@ enum Cmd {
         #[command(flatten)]
         dry: Dry,
     },
-    /// Reconcile symlinks only (no git, no commit)
+    /// Update links only, no git
     Link {
         #[command(flatten)]
         dry: Dry,
-        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
@@ -80,7 +82,7 @@ enum Cmd {
     Status,
     /// Check dots.toml and whether linking works on this machine (changes nothing)
     Check,
-    /// Add a config, setup script, or module to the repo
+    /// Add a config, setup script, or module to the dotfiles repo
     Add {
         #[command(subcommand)]
         what: AddCmd,
@@ -110,7 +112,7 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum AddCmd {
-    /// Move a file/dir from $HOME into a module and link it back
+    /// Move a file or folder from $HOME into a module and link it back
     Config {
         /// File or folder under $HOME
         #[arg(value_hint = ValueHint::AnyPath)]
@@ -139,7 +141,7 @@ enum AddCmd {
 
 #[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
 struct Dry {
-    /// Strictly read-only preview
+    /// Preview only, change nothing
     #[arg(long = "dry", visible_alias = "dry-run")]
     dry: bool,
 }
@@ -154,7 +156,7 @@ struct SyncArgs {
     /// Commit message
     #[arg(short, long)]
     message: Option<String>,
-    /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+    /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
     #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
     on_conflict: OnConflict,
 }

@@ -2,7 +2,7 @@
 
 **Your dotfiles as plain folders. One command keeps every machine in sync.**
 
-dots symlinks a git repo of ordinary config files into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
+dots symlinks your dotfiles repo, a git repo of ordinary config files, into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
 
 ```console
 $ dots
@@ -21,12 +21,30 @@ $ dots
 
 ## Why dots
 
-- **Edit in place.** Configs are links into the repo: editing `~/.config/fish/config.fish` edits the repo. No `apply`, no copies drifting apart.
-- **Plain files.** No templates, no renamed files. The repo reads like your `$HOME`.
+- **Edit in place.** Configs are links into your dotfiles repo: editing `~/.config/fish/config.fish` edits the repo. No `apply`, no copies drifting apart.
+- **Plain files.** No templates, no renamed files. The dotfiles repo reads like your `$HOME`.
 - **Safe.** Plans first, changes nothing if anything is off, asks with a diff, backs up before replacing. Copies that apps write over your links quietly become links again.
-- **Every machine, one repo.** Profiles pick folders, packages (`brew`, `pacman`, `apt`, `mise`), and setup scripts per machine.
+- **Every machine, one dotfiles repo.** Profiles pick folders, packages (`brew`, `pacman`, `apt`, `mise`), and setup scripts per machine.
 - **No lock-in.** `dots unlink --copy` leaves real files behind.
 - **One static binary** for macOS and Linux.
+
+When an app has replaced a link with a different file, dots shows the diff and asks, before touching anything:
+
+```console
+$ dots link
+! ~/.config/zed/settings.json differs from the repo
+  --- repo/modules/base/.config/zed/settings.json
+  +++ ~/.config/zed/settings.json
+  @@ -1,4 +1,4 @@
+   {
+  -  "theme": "One Dark",
+  +  "theme": "Ayu Light",
+     "vim_mode": true
+   }
+? Keep which? [a]dopt yours [r]estore repo's [s]kip [q]uit (uppercase = all) r
+✓ Linked 1 file (1 restored)
+  → ~/.config/zed/settings.json (backup: ~/.local/state/dots/backups/…/settings.json)
+```
 
 ## Quick look
 
@@ -60,23 +78,9 @@ The script picks the release for your OS and CPU and checks it against the relea
 curl -fsSL https://raw.githubusercontent.com/emsrdl/dots/main/install.sh | sh -s -- init git@github.com:you/dotfiles.git
 ```
 
-Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `cargo install --git https://github.com/emsrdl/dots`.
+Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), `mise use -g github:emsrdl/dots`, or `cargo install --git https://github.com/emsrdl/dots`. Shell completion and updates: see the [guide](docs/guide.md#shell-completion).
 
-Tab completion: Homebrew sets it up. Otherwise:
-
-```bash
-mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish
-mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfunc $fpath) before compinit
-mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
-```
-
-The bash line needs the `bash-completion` package; without it, add `eval "$(dots completions bash)"` to `~/.bashrc`.
-
-### Updating
-
-`dots self-update` (Homebrew: `brew upgrade dots`). `dots status` mentions a new release, checked at most once a day; `DOTS_NO_UPDATE_CHECK=1` turns that off. Automatic updates on a server: see the [guide](docs/guide.md#updating).
-
-## Start
+## Getting started
 
 ```bash
 dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
@@ -85,16 +89,16 @@ dots add config ~/.config/fish -m base      # bring a config in
 dots                                        # daily sync
 ```
 
-Coming from GNU Stow or another tool, all commands and options: [Guide](docs/guide.md). Configuration, setup scripts, safety details: [Reference](docs/reference.md).
+More in the [Guide](docs/guide.md) (how it fits together, moving from GNU Stow, all commands) and the [Reference](docs/reference.md) (configuration, setup scripts, safety).
 
 ## Compared to
 
-| | dots | Stow | chezmoi | yadm |
-| --- | --- | --- | --- | --- |
-| Files in `$HOME` | symlinks | symlinks | copies | repo itself |
-| Per machine | profiles | by hand | templates | file suffixes |
-| Packages & setup | built in | – | scripts | bootstrap |
-| Conflicts | diff, adopt or restore + backup | abort | diff/merge | git |
+|                  | dots                            | Stow     | chezmoi    | yadm          |
+| ---------------- | ------------------------------- | -------- | ---------- | ------------- |
+| Files in `$HOME` | symlinks                        | symlinks | copies     | repo itself   |
+| Per machine      | profiles                        | by hand  | templates  | file suffixes |
+| Packages & setup | built in                        | –        | scripts    | bootstrap     |
+| Conflicts        | diff, adopt or restore + backup | abort    | diff/merge | git           |
 
 No templating and no secret encryption, on purpose: give a machine its own module or source a local file instead. If you need templates or encrypted secrets, use chezmoi.
 

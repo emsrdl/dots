@@ -1,12 +1,12 @@
 # Reference
 
-## Repo layout
+## Dotfiles repo layout (your config files)
 
-| Path | Purpose |
-| --- | --- |
+| Path              | Purpose                                                                      |
+| ----------------- | ---------------------------------------------------------------------------- |
 | `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is linked. |
-| `dots.toml` | Profiles, packages, installs |
-| `setup/<name>.sh` | Setup script for the module or install `<name>` |
+| `dots.toml`       | Profiles, packages, installs                                                 |
+| `setup/<name>.sh` | Setup script for the module or install `<name>`                              |
 
 ## dots.toml
 
@@ -51,7 +51,7 @@ installs = true        # false: link and sync only
 
 ## Setup scripts
 
-`setup/<name>.sh` runs on `dots install` and `dots init` after all packages, from the repo root, with `DOTS_REPO` and `DOTS_OS` set:
+`setup/<name>.sh` runs on `dots install` and `dots init` after all packages, from the root of the dotfiles repo, with `DOTS_REPO` and `DOTS_OS` set:
 
 ```bash
 check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional: 0 = done
@@ -64,6 +64,6 @@ apply() { chsh -s "$(command -v fish)"; }
 
 - Absolute, file-level links; every change is an atomic rename. Missing folders (`~/.config/zed/`) are created; folders in `$HOME` stay real folders, so other files in them are left alone.
 - Plan → decide → apply: foreign symlinks, folders in the way, or duplicate files stop everything before the first change; all conflicts are decided before any is applied.
-- `[a]dopt` takes the `$HOME` version into the repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip`; uppercase applies to all.
+- `[a]dopt` takes the `$HOME` version into the dotfiles repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip` leaves both; `[q]uit` stops with nothing changed; uppercase applies to all remaining files.
 - Identical copies (apps replacing links on save) silently become links again.
 - Unneeded links are removed and empty folders pruned, never `~` or `~/.config`. `dots unlink` only touches links dots created.
