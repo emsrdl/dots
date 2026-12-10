@@ -1009,11 +1009,48 @@ fn sync_pushes_and_second_machine_clones() {
 }
 
 #[test]
+fn v23_init_only_moves_folders_that_mirror_home() {
+    // a code repo (e.g. the wrong URL): refused, nothing moved or written
+    let e = Env::new();
+    put(&e.repo.join("src/main.rs"), "fn main() {}");
+    put(&e.repo.join("tests/cli.rs"), "");
+    put(&e.repo.join("Cargo.toml"), "");
+    let before = snapshot(&e.root);
+    let out = e.fail(&["init"]);
+    assert!(out.contains("src, tests have no dotfiles inside"), "{out}");
+    assert_eq!(snapshot(&e.root), before, "nothing changed");
+
+    // the same repo cloned by `dots init <url>`: the clone is removed again
+    let code = e.root.join("code");
+    fs::rename(&e.repo, &code).unwrap();
+    e.git(&code, &["init", "-q", "-b", "main"]);
+    e.git(&code, &["add", "-A"]);
+    e.git(&code, &["commit", "-qm", "code"]);
+    let out = e.fail(&["init", code.to_str().unwrap()]);
+    assert!(
+        out.contains("doesn't look like a dotfiles repo: src, tests have no dotfiles inside")
+            && out.contains("Removed the clone again"),
+        "{out}"
+    );
+    assert!(!e.repo.exists() && !e.config_path().exists());
+
+    // an empty ~/.files that was there before stays, empty, with its permissions
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir(&e.repo).unwrap();
+    fs::set_permissions(&e.repo, fs::Permissions::from_mode(0o700)).unwrap();
+    e.fail(&["init", code.to_str().unwrap()]);
+    assert!(e.repo.is_dir() && fs::read_dir(&e.repo).unwrap().next().is_none());
+    let mode = fs::metadata(&e.repo).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}
+
+#[test]
 fn init_infers_manifest_for_existing_dir() {
     let e = Env::new();
     for d in ["base", "mac", "linux-arch", "scripts"] {
         put(&e.repo.join(d).join(format!(".{d}rc")), d);
     }
+    put(&e.repo.join("bin/tool"), "#!/bin/sh");
     e.git(&e.repo, &["init", "-q", "-b", "main"]);
     e.git(&e.repo, &["add", "-A"]);
     e.git(&e.repo, &["commit", "-qm", "stow layout"]);
@@ -1025,6 +1062,11 @@ fn init_infers_manifest_for_existing_dir() {
     assert!(!e.config_path().exists());
     assert!(e.repo.join("modules/mac/.macrc").is_file() && !e.repo.join("mac").exists());
     assert!(e.repo.join("scripts").is_dir(), "tooling folders stay");
+    assert!(
+        e.repo.join("bin/tool").is_file()
+            && out.contains("left in place, not modules: bin has no dotfiles inside"),
+        "{out}"
+    );
     let st = Command::new("git")
         .args(["-C", e.repo.to_str().unwrap(), "status", "--porcelain"])
         .output()
