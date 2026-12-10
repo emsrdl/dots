@@ -334,7 +334,9 @@ impl Manifest {
 
     /// Repo warnings (V22): modules/installs no profile uses, profile modules
     /// without a folder, setup scripts that never run. Errors are `load`'s job.
-    pub fn lint(&self, repo: &Path) -> Vec<String> {
+    /// `machine`: this machine's profiles; then only its modules are checked
+    /// for a folder (`None`: every profile, for `check` and `init`).
+    pub fn lint(&self, repo: &Path, machine: Option<&[String]>) -> Vec<String> {
         let in_profiles = |pick: fn(&Profile) -> &Vec<String>| -> BTreeSet<&str> {
             self.profiles
                 .values()
@@ -366,7 +368,12 @@ impl Manifest {
                 "install `{n}` is in no profile, so it is never used (add it to a profile in {MANIFEST})"
             ));
         }
-        for n in used_modules {
+        let mine = machine.and_then(|p| self.select(p).ok());
+        let wanted = used_modules.iter().filter(|n| {
+            mine.as_ref()
+                .is_none_or(|s| s.modules.iter().any(|m| m == *n))
+        });
+        for n in wanted {
             if !module_dir(repo, n).is_dir() {
                 w.push(format!(
                     "module `{n}` has no folder: create `{MODULES_DIR}/{n}/` or run `dots add module {n}`"
@@ -633,7 +640,7 @@ pacman = ["ghostty"]
             "[profiles.p]\nmodules = [\"base\", \"gone\"]\ninstalls = [\"x\"]\n\n[modules.pkgs]\nbrew = [\"git\"]\n\n[installs.x]\n[installs.idle]\n",
         )
         .unwrap();
-        let w = m.lint(r).join("\n");
+        let w = m.lint(r, None).join("\n");
         for needle in [
             "module `parked` is in no profile",
             "module `pkgs` is in no profile",
@@ -644,6 +651,18 @@ pacman = ["ghostty"]
             assert!(w.contains(needle), "{needle}:\n{w}");
         }
         assert!(!w.contains("`base`") && !w.contains("install `x`"), "{w}");
+        // a machine whose profiles do not list `gone` is not told about its folder
+        let m2 = Manifest::parse(
+            "[profiles.p]\nmodules = [\"base\"]\n\n[profiles.mac]\nmodules = [\"gone\"]\n",
+        )
+        .unwrap();
+        let mine = ["p".to_string()];
+        assert!(
+            !m2.lint(r, Some(&mine))
+                .join("\n")
+                .contains("`gone` has no folder")
+        );
+        assert!(m2.lint(r, None).join("\n").contains("`gone` has no folder"));
         assert_eq!(When::Always.describe(), "always");
         let when = When::If {
             os: vec![Os::Linux],

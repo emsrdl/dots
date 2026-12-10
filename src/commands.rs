@@ -42,7 +42,7 @@ impl App {
     }
 
     fn manifest(&self) -> Result<Manifest> {
-        load_manifest(&self.repo)
+        load_manifest(&self.repo, Some(&self.cfg.profiles))
     }
 
     fn selection(&self, m: &Manifest) -> Result<Selection> {
@@ -78,13 +78,13 @@ impl App {
 }
 
 /// Loads and validates `dots.toml` (V14); every command that reads it shows
-/// the V22 warnings, on stderr.
-fn load_manifest(repo: &Path) -> Result<Manifest> {
+/// the V22 warnings, on stderr. `machine`: see `Manifest::lint`.
+fn load_manifest(repo: &Path, machine: Option<&[String]>) -> Result<Manifest> {
     if !repo.join(MANIFEST).is_file() {
         bail!("no {MANIFEST} in {}", repo.display());
     }
     let m = Manifest::load(repo)?;
-    for w in m.lint(repo) {
+    for w in m.lint(repo, machine) {
         eprintln!("{}", ui::warn(&w));
     }
     Ok(m)
@@ -496,7 +496,7 @@ pub fn cmd_init(
         return Ok(());
     }
 
-    let m = load_manifest(&repo)?;
+    let m = load_manifest(&repo, None)?;
     let interactive = util::stdin_is_tty() && !yes;
     let mut profiles = if flag_profiles.is_empty() {
         m.suggest(Os::current(), &util::has_cmd)
@@ -734,7 +734,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         (None, Some(c)) => c.repo.clone(),
         (None, None) => util::default_repo(&home),
     };
-    let m = load_manifest(&repo)?;
+    let m = load_manifest(&repo, None)?;
     let mine: &[String] = cfg.as_ref().map_or(&[], |c| &c.profiles);
     println!(
         "{}",

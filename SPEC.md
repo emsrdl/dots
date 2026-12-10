@@ -94,7 +94,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V19: (retired with T26.)
 - V20: `self-update` replaces the binary only after the archive's SHA-256 matches `SHA256SUMS` and the unpacked binary reports the expected `--version`; unpacked next to the binary, then one `rename`; any failure leaves the old binary byte-identical.
 - V21: `dots status` asks GitHub for the latest release at most once per 24 h (3 s timeout, silent on failure), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
-- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
+- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
 
 ## §T
 | id | status | task | cites |
