@@ -45,19 +45,31 @@ pub struct Pulled {
     pub notes: Vec<String>,
 }
 
-/// `git clone <url> <dir>`: quiet unless `-v` (prompts still reach the terminal).
-pub fn clone(url: &str, dir: &Path) -> Result<()> {
-    let mut c = Command::new("git");
-    c.arg("clone").arg(url).arg(dir);
+/// Runs a git command quietly unless `-v` (then with the terminal). Returns
+/// the captured stdout + stderr on success; on failure the error carries both.
+fn exec(mut c: Command, what: &str) -> Result<String> {
     if crate::ui::verbose() {
         let st = c.status().context("running git (is it installed?)")?;
         if !st.success() {
-            bail!("git clone {url} failed ({st})");
+            bail!("git {what} failed ({st})");
         }
-        return Ok(());
+        return Ok(String::new());
     }
     let out = c.output().context("running git (is it installed?)")?;
-    check(out, &format!("clone {url}")).map(|_| ())
+    let both = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    check(out, what)?;
+    Ok(both)
+}
+
+/// `git clone <url> <dir>` (prompts still reach the terminal).
+pub fn clone(url: &str, dir: &Path) -> Result<()> {
+    let mut c = Command::new("git");
+    c.arg("clone").arg(url).arg(dir);
+    exec(c, &format!("clone {url}")).map(drop)
 }
 
 /// Files changed, insertions, deletions of a commit.
@@ -129,32 +141,11 @@ impl Git {
         check(out, &args.join(" "))
     }
 
-    /// Quiet unless `-v` (then inherit stdio). Returns the captured stdout +
-    /// stderr on success; on failure the error carries both.
+    /// Quiet unless `-v`; see `exec`.
     fn run(&self, args: &[&str]) -> Result<String> {
-        if !crate::ui::verbose() {
-            let out = self
-                .cmd()
-                .args(args)
-                .output()
-                .context("running git (is it installed?)")?;
-            let both = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            check(out, &args.join(" "))?;
-            return Ok(both);
-        }
-        let st = self
-            .cmd()
-            .args(args)
-            .status()
-            .context("running git (is it installed?)")?;
-        if !st.success() {
-            bail!("git {} failed ({st})", args.join(" "));
-        }
-        Ok(String::new())
+        let mut c = self.cmd();
+        c.args(args);
+        exec(c, &args.join(" "))
     }
 
     fn ok(&self, args: &[&str]) -> bool {
@@ -178,7 +169,7 @@ impl Git {
         self.read(&["init", "-b", "main"]).map(|_| ())
     }
 
-    pub fn remotes(&self) -> Result<Vec<String>> {
+    fn remotes(&self) -> Result<Vec<String>> {
         Ok(self
             .read(&["remote"])?
             .lines()
@@ -199,7 +190,7 @@ impl Git {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn has_commits(&self) -> bool {
+    fn has_commits(&self) -> bool {
         self.ok(&["rev-parse", "--verify", "-q", "HEAD"])
     }
 

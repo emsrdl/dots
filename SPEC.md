@@ -14,9 +14,10 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Daily `dots` never installs. Installs run on `dots init` and `dots install`.
 - Package managers: `brew` (+ `cask:` entries), `pacman`, `apt`, `mise` (GitHub-release tools, no root). No automatic cross-manager fallback: each tool is listed under the manager that installs it.
 - Everything user-facing (code, output, generated files, docs) in English; minimal comments.
+- Code layout: flat `src/` with one module per concept (`manifest`, `config`, `state`, `linker`, `install`, `git`, `update`, `ui` for all terminal output, `util` for generic helpers); `src/commands/` holds one file per command intent plus their shared plumbing (`mod.rs`); `main.rs` only parses arguments and dispatches.
 - Distribution: GitHub releases (macOS arm64/x86_64, Linux x86_64/arm64 as static musl binaries) and Homebrew tap `emsrdl/homebrew-tap` (`brew install emsrdl/tap/dots`).
 - Workflow: branches + squash-merged pull requests into `main` with Conventional Commit titles (CI + title check required); release-please derives semver, `CHANGELOG.md`, tag and release; the maintainer merges the release PR to ship.
-- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts), bootstrap of the `dots` binary itself.
+- Non-goals (v1): Windows symlinking, template rendering, interactive greenfield `~/.config` picker (parked post-v1), custom package-name cross-distro mapping table, built-in macOS `defaults` / login-shell handling (belongs in setup scripts).
 
 ## §I
 
@@ -70,7 +71,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Nothing to do → a single line (`✓ Up to date · 57 links`).
 - git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
 - Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
-- Errors and warnings go to stderr; colours only on a TTY and never with `NO_COLOR`.
+- Errors, warnings and questions go to stderr (results to stdout); colours only on a TTY and never with `NO_COLOR`.
 
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
@@ -140,6 +141,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T39 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
 | T40 | x | `install.sh` one-liner (+ bootstrap `-s -- init <url>`), `dots self-update`, daily update hint in `dots status`; docs: Updating, systemd timer, mise | I.cli, V20, V21 |
 | T41 | x | `dots check` (manifest + link plan, read-only), V22 lint warnings, `dots add module` creates a listed module's missing folder | I.cli, V2, V14, V22 |
+| T42 | x | Structure: `src/commands/` one file per intent, `src/linker/add.rs` for `dots add config`; public items limited to what other modules use; terminal colors/TTY in `ui`, own paths in `config`/`state`; shared `replace_atomic`, `Linker::preview`, git `exec`, `with_terminal`/`repo_dir`; `OnConflict` as clap value; dead `Plan.warnings` removed | V12 |
 
 ## §B
 | id | date | cause | fix |
