@@ -9,11 +9,13 @@ mod ui;
 mod update;
 mod util;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint};
+use clap_complete::Shell;
 
 use crate::commands::*;
 use crate::linker::{LinkOpts, OnConflict};
@@ -27,7 +29,7 @@ use crate::linker::{LinkOpts, OnConflict};
 )]
 struct Cli {
     /// Dotfiles repo (default: `repo` from the machine config)
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH", value_hint = ValueHint::DirPath)]
     dir: Option<PathBuf>,
 
     /// Show everything: every file and link, and the output of git and package managers
@@ -45,6 +47,8 @@ struct Cli {
 enum Cmd {
     /// Set up this machine once: clone <url>, adopt an existing repo, or start fresh
     Init {
+        /// Dotfiles repo to clone (git URL or path); without it, use or create ~/.files
+        #[arg(value_hint = ValueHint::Url)]
         url: Option<String>,
         /// Profile for this machine (repeatable; default: suggested by `when`)
         #[arg(long = "profile", value_name = "NAME")]
@@ -74,6 +78,8 @@ enum Cmd {
     },
     /// Overview of this machine: profiles, modules, links, git
     Status,
+    /// Check dots.toml and whether linking works on this machine (changes nothing)
+    Check,
     /// Add a config, setup script, or module to the repo
     Add {
         #[command(subcommand)]
@@ -91,15 +97,25 @@ enum Cmd {
     Config,
     /// Update dots to the latest release (Homebrew: `brew upgrade dots`)
     SelfUpdate,
-    /// Check dots.toml and whether linking works on this machine (changes nothing)
-    Check,
+    /// Print shell completions for fish, zsh, bash, elvish or powershell
+    ///
+    /// Homebrew installs them for you. Otherwise, e.g.:
+    /// `dots completions fish > ~/.config/fish/completions/dots.fish`
+    Completions {
+        /// Shell to generate them for
+        #[arg(value_enum)]
+        shell: Shell,
+    },
 }
 
 #[derive(Subcommand)]
 enum AddCmd {
     /// Move a file/dir from $HOME into a module and link it back
     Config {
+        /// File or folder under $HOME
+        #[arg(value_hint = ValueHint::AnyPath)]
         path: PathBuf,
+        /// Module to move it into (must be active on this machine)
         #[arg(short, long)]
         module: String,
         /// Skip the large/secret-file confirmation
@@ -107,10 +123,15 @@ enum AddCmd {
         force: bool,
     },
     /// Create setup/<name>.sh for a module or install
-    Setup { name: String },
+    Setup {
+        /// Module or install the script belongs to
+        name: String,
+    },
     /// Create a module folder and add it to a profile (default: a new profile of the same name)
     Module {
+        /// Name of the new module
         name: String,
+        /// Profile to add it to
         #[arg(short, long)]
         profile: Option<String>,
     },
@@ -168,6 +189,7 @@ fn run() -> Result<()> {
         } => cmd_init(dir, url.as_deref(), &profiles, no_install, yes, on_conflict),
         Cmd::Config => cmd_config(),
         Cmd::SelfUpdate => update::self_update(),
+        Cmd::Completions { shell } => completions(shell),
         Cmd::Check => cmd_check(dir),
         Cmd::Install { dry } => cmd_install(&App::load(dir)?, dry.dry),
         Cmd::Link { dry, on_conflict } => cmd_link(
@@ -192,6 +214,25 @@ fn run() -> Result<()> {
         }
         Cmd::Unlink { dry, copy } => cmd_unlink(&App::load(dir)?, dry.dry, copy),
     }
+}
+
+/// The completion script for `shell`, generated from the clap definition.
+fn completions(shell: Shell) -> Result<()> {
+    let mut out = std::io::stdout();
+    clap_complete::generate(shell, &mut Cli::command(), "dots", &mut out);
+    if shell == Shell::Fish {
+        // clap's fish script offers no values for positional arguments.
+        let shells: Vec<String> = Shell::value_variants()
+            .iter()
+            .filter_map(|s| s.to_possible_value().map(|v| v.get_name().to_string()))
+            .collect();
+        writeln!(
+            out,
+            "complete -c dots -n \"__fish_dots_using_subcommand completions\" -f -a \"{}\"",
+            shells.join(" ")
+        )?;
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

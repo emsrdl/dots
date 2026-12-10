@@ -19,10 +19,14 @@ use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum OnConflict {
+    /// Ask for each file (needs a terminal)
     #[default]
     Prompt,
+    /// Change nothing if any file differs
     Abort,
+    /// Keep your version and move it into the repo
     Adopt,
+    /// Use the repo's version; yours is backed up
     Restore,
 }
 

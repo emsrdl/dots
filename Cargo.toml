@@ -11,6 +11,7 @@ categories = ["command-line-utilities", "filesystem"]
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }
 toml = "1.2"
