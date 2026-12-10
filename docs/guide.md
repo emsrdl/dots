@@ -5,7 +5,7 @@
 - A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
 - An **install** is packages and/or a setup script without a folder, e.g. system settings.
 - A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.
-- Each machine picks its profiles, and whether it installs packages, once (`dots init`, later `dots config`). Everything else comes from `dots.toml` in the repo.
+- Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in the repo.
 
 ## Getting started
 

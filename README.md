@@ -89,7 +89,7 @@ dots add config ~/.config/fish -m base      # bring a config in
 dots                                        # daily sync
 ```
 
-How profiles, modules and installs fit together, moving from GNU Stow, all commands: [Guide](docs/guide.md). Configuration, setup scripts, safety details: [Reference](docs/reference.md).
+More in the [Guide](docs/guide.md) (how it fits together, moving from GNU Stow, all commands) and the [Reference](docs/reference.md) (configuration, setup scripts, safety).
 
 ## Compared to
 
