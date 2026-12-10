@@ -1,6 +1,6 @@
 [package]
 name = "dots"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Dotfiles as plain folders: file-level symlinks, per-machine profiles, packages and setup scripts, one-command git sync"
 license = "MIT"
