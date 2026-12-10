@@ -469,86 +469,89 @@ fn table_key(line: &str) -> Option<Vec<&str>> {
     )
 }
 
-/// `src` with a new profile `block` after the last profile table (where the
-/// other profiles are), or at the end. Comments right above the next table
-/// belong to that table, so the block goes before them.
-fn insert_profile(src: &str, block: &str) -> String {
+/// The last table whose header key matches `is`, as byte offsets: end of
+/// its header line, end of its last entry (comments and blank lines after it
+/// don't count), and where the next table starts.
+struct Span {
+    header_end: usize,
+    last_entry_end: usize,
+    end: usize,
+}
+
+fn last_table(src: &str, is: impl Fn(&[&str]) -> bool) -> Option<Span> {
+    let mut span: Option<Span> = None;
+    let mut inside = false;
     let mut at = 0;
-    let mut in_profiles = false;
-    let mut after_profiles = None;
-    // Start of the comment lines directly above the current line.
-    let mut comments: Option<usize> = None;
     for line in src.split_inclusive('\n') {
         let t = line.trim();
-        if let Some(key) = table_key(line) {
-            if key.first() == Some(&"profiles") {
-                in_profiles = true;
-            } else if in_profiles {
-                after_profiles = Some(comments.unwrap_or(at));
-                in_profiles = false;
-            }
-        }
-        if t.starts_with('#') {
-            comments.get_or_insert(at);
-        } else if !t.is_empty() {
-            comments = None;
-        }
         at += line.len();
-    }
-    match after_profiles.filter(|_| !in_profiles) {
-        Some(at) => format!("{}{block}\n{}", &src[..at], &src[at..]),
-        None => {
-            let gap = match src {
-                "" => "",
-                s if s.ends_with("\n\n") => "",
-                s if s.ends_with('\n') => "\n",
-                _ => "\n\n",
-            };
-            format!("{src}{gap}{block}")
+        if let Some(key) = table_key(line) {
+            inside = is(&key);
+            if inside {
+                span = Some(Span {
+                    header_end: at,
+                    last_entry_end: at,
+                    end: at,
+                });
+            }
+        } else if let Some(s) = span.as_mut().filter(|_| inside) {
+            if !t.is_empty() && !t.starts_with('#') {
+                s.last_entry_end = at;
+            }
+            s.end = at;
         }
+    }
+    span
+}
+
+/// `head` + `text` + `tail`, with `text` on lines of its own.
+fn insert_lines(src: &str, at: usize, text: &str) -> String {
+    let (head, tail) = src.split_at(at);
+    let nl = if head.is_empty() || head.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{head}{nl}{text}{tail}")
+}
+
+/// `src` with a new profile `block` right after the last profile's last
+/// entry (where the other profiles are), or at the end.
+fn insert_profile(src: &str, block: &str) -> String {
+    match last_table(src, |k| k.first() == Some(&"profiles")) {
+        Some(last) => insert_lines(src, last.last_entry_end, &format!("\n{block}")),
+        None if src.trim().is_empty() => block.to_string(),
+        None => insert_lines(src, src.len(), &format!("\n{block}")),
     }
 }
 
 /// `src` with `module` appended to the `modules` list of `[profiles.<p>]`
-/// (the key is added if missing). `None` if the profile is not a plain table.
+/// (the key is added after its last entry if missing). `None` if the profile
+/// is not a plain table.
 fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
-    let is_header = |line: &str| table_key(line).is_some_and(|k| k == ["profiles", p]);
-    let mut at = 0;
-    let mut lines = src.split_inclusive('\n');
-    let header_end = loop {
-        let line = lines.next()?;
-        at += line.len();
-        if is_header(line) {
-            break at;
-        }
-    };
-    // The profile's body runs to the next table header.
-    let mut body_end = header_end;
-    let mut last_entry_end = header_end;
+    let span = last_table(src, |k| k == ["profiles", p])?;
     let mut key = None;
-    for line in lines {
-        let t = line.trim_start();
-        if t.starts_with('[') {
+    let mut at = span.header_end;
+    for line in src[span.header_end..span.end].split_inclusive('\n') {
+        if line
+            .trim_start()
+            .strip_prefix("modules")
+            .is_some_and(|r| r.trim_start().starts_with('='))
+        {
+            key = Some(at);
             break;
         }
-        if !t.trim().is_empty() && !t.starts_with('#') {
-            last_entry_end = body_end + line.len();
-        }
-        if key.is_none()
-            && t.strip_prefix("modules")
-                .is_some_and(|r| r.trim_start().starts_with('='))
-        {
-            key = Some(body_end);
-        }
-        body_end += line.len();
+        at += line.len();
     }
     let item = format!("\"{module}\"");
     let Some(key) = key else {
-        // A new key after the profile's last entry.
-        let (head, tail) = src.split_at(last_entry_end);
-        let nl = if head.ends_with('\n') { "" } else { "\n" };
-        return Some(format!("{head}{nl}modules = [{item}]\n{tail}"));
+        return Some(insert_lines(
+            src,
+            span.last_entry_end,
+            &format!("modules = [{item}]\n"),
+        ));
     };
+    let body_end = span.end;
     // Module names cannot contain `]`, so the first one closes the list.
     let close = key + src[key..body_end].find(']')?;
     let before = src[..close].trim_end();
@@ -932,7 +935,7 @@ pacman = ["ghostty"]
             let out = add(src).unwrap();
             assert!(out.ends_with(want) || out == want, "{src:?} ->\n{out}");
         }
-        // ... and before the comment that introduces the next table
+        // a comment after the last profile (e.g. a section divider) stays below the new profile
         let src = "[profiles.a]\nmodules = [\"a\"]\n\n# --- MODULES ---\n\n[modules.a]\n";
         let out = add_module_to(src, "w", None).unwrap();
         assert!(
