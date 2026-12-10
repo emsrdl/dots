@@ -52,21 +52,21 @@ dots would take over stow's links to single files, but stow also links whole fol
 
 One command per intent; flags only change how it runs. `dots` syncs but never installs packages; to do both, run `dots && dots install`.
 
-| Command | What it does |
-| --- | --- |
-| `dots` | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview |
-| `dots init [url]` | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict` |
-| `dots install` | Packages, then setup scripts. `--dry` |
-| `dots link` | Links only, no git. `--dry`, `--on-conflict` |
-| `dots status` | Profiles, modules, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
-| `dots check` | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing) |
-| `dots config` | Edit this machine's config, then validate it |
-| `dots add config <path> -m <module>` | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files) |
-| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: new profile `<name>`) |
-| `dots add setup <name>` | Create `setup/<name>.sh` from a template |
-| `dots unlink [--copy]` | Remove dots' links; `--copy` leaves real files |
-| `dots self-update` | Update dots to the latest release (installed with `install.sh` or from Releases) |
-| `dots completions <shell>` | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it) |
+| Command                                  | What it does                                                                                               |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `dots`                                   | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview         |
+| `dots init [url]`                        | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict`                           |
+| `dots install`                           | Packages, then setup scripts. `--dry`                                                                      |
+| `dots link`                              | Links only, no git. `--dry`, `--on-conflict`                                                               |
+| `dots status`                            | Profiles, modules, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
+| `dots check`                             | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing)          |
+| `dots config`                            | Edit this machine's config, then validate it                                                               |
+| `dots add config <path> -m <module>`     | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files)               |
+| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: new profile `<name>`)                           |
+| `dots add setup <name>`                  | Create `setup/<name>.sh` from a template                                                                   |
+| `dots unlink [--copy]`                   | Remove dots' links; `--copy` leaves real files                                                             |
+| `dots self-update`                       | Update dots to the latest release (installed with `install.sh` or from Releases)                           |
+| `dots completions <shell>`               | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it)                     |
 
 `-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another dotfiles repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 

@@ -2,11 +2,11 @@
 
 ## Dotfiles repo layout (your config files)
 
-| Path | Purpose |
-| --- | --- |
+| Path              | Purpose                                                                      |
+| ----------------- | ---------------------------------------------------------------------------- |
 | `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is linked. |
-| `dots.toml` | Profiles, packages, installs |
-| `setup/<name>.sh` | Setup script for the module or install `<name>` |
+| `dots.toml`       | Profiles, packages, installs                                                 |
+| `setup/<name>.sh` | Setup script for the module or install `<name>`                              |
 
 ## dots.toml
 
