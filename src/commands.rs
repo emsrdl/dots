@@ -62,10 +62,12 @@ impl App {
         let stdin = io::stdin();
         let mut input = stdin.lock();
         let mut out = io::stdout();
+        let mut err = io::stderr();
         let mut io = Io {
             interactive: util::stdin_is_tty(),
             input: &mut input,
             out: &mut out,
+            err: &mut err,
         };
         Linker::new(&self.home, &self.repo, m, &sel.modules).link(opts, &mut io)
     }
@@ -79,6 +81,7 @@ impl App {
             dry,
             &mut install::RealRunner,
             &mut io::stdout(),
+            &mut io::stderr(),
         )
     }
 }
@@ -136,10 +139,10 @@ fn print_link_preview(res: &LinkResult) {
         println!("{l}");
     }
     for c in &res.conflicts {
-        println!("{c}");
+        eprintln!("{c}");
     }
     if res.counts.conflict > 0 {
-        println!(
+        eprintln!(
             "  {}",
             util::dim("decide with `dots link` in a terminal, or --on-conflict adopt|restore")
         );
@@ -180,7 +183,11 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         return Ok(());
     }
 
-    let pulled = if is_repo { git.pull()?.unwrap_or(0) } else { 0 };
+    let pull = if is_repo { git.pull()? } else { None };
+    let pulled = pull.as_ref().map_or(0, |p| p.commits);
+    for n in pull.iter().flat_map(|p| &p.notes) {
+        eprintln!("{}", ui::warn(&format!("git: {n}")));
+    }
     if pulled > 0 {
         println!(
             "{}",
@@ -194,8 +201,11 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
     let res = app.link(&m, &sel, opts)?;
-    if !is_repo {
+    // Report applied link changes before git can fail.
+    if res.changed() || !is_repo {
         print_link(&res);
+    }
+    if !is_repo {
         return Ok(());
     }
     let msg = a.message.clone().unwrap_or_else(git::default_message);
@@ -204,9 +214,14 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
 
     if pulled == 0 && !res.changed() && commit.is_none() && ahead == 0 {
         println!("{}", ui::done(&format!("Up to date · {}", res.summary())));
+        for l in res.lines() {
+            println!("{l}");
+        }
         return Ok(());
     }
-    print_link(&res);
+    if !res.changed() {
+        print_link(&res);
+    }
     match commit {
         Some(st) => {
             println!(
@@ -271,10 +286,12 @@ pub fn cmd_status(app: &App) -> Result<()> {
     let git = Git::new(&app.repo);
     let where_ = if git.is_repo() {
         let branch = git.branch().unwrap_or_else(|| "detached".into());
-        let sync = match (git.upstream(), git.ahead()?) {
-            (None, _) => "no upstream".to_string(),
-            (Some(_), 0) => "up to date".to_string(),
-            (Some(_), n) => format!("{n} ahead"),
+        let sync = match (git.upstream(), git.ahead()?, git.behind()?) {
+            (None, _, _) => "no upstream".to_string(),
+            (Some(_), 0, 0) => "up to date".to_string(),
+            (Some(_), a, 0) => format!("{a} ahead"),
+            (Some(_), 0, b) => format!("{b} behind"),
+            (Some(_), a, b) => format!("{a} ahead, {b} behind"),
         };
         format!("{branch}, {sync}")
     } else {
@@ -319,14 +336,17 @@ pub fn cmd_status(app: &App) -> Result<()> {
         String::new()
     };
     row("links", &format!("{}{hint}", counts.pending()));
-    if git.is_repo() {
-        let dirty = git.status_short()?.lines().count();
-        if dirty > 0 {
-            row(
-                "git",
-                &ui::count(dirty, "uncommitted change", "uncommitted changes"),
-            );
-        }
+    let git_status = if git.is_repo() {
+        git.status_short()?
+    } else {
+        String::new()
+    };
+    let dirty = git_status.lines().count();
+    if dirty > 0 {
+        row(
+            "git",
+            &ui::count(dirty, "uncommitted change", "uncommitted changes"),
+        );
     }
     if !app.cfg.installs {
         row("mode", "links only (installs = false)");
@@ -336,30 +356,43 @@ pub fn cmd_status(app: &App) -> Result<()> {
             "config",
             &ui::tilde(&util::config_path(&app.home), &app.home),
         );
-        let pending: Vec<String> = l
+        let mut lines: Vec<String> = l
             .pending(&lp)
             .iter()
             .map(|(mk, w)| ui::item(*mk, w))
             .collect();
-        for line in pending {
-            println!("{line}");
+        lines.extend(
+            lp.items
+                .iter()
+                .filter(|i| i.action == linker::Action::Ok)
+                .map(|i| ui::item(ui::Mark::Ok, &ui::tilde(&app.home.join(&i.rel), &app.home))),
+        );
+        if !lines.is_empty() {
+            println!("\n{}", util::dim("links"));
+            for line in lines {
+                println!("{line}");
+            }
         }
-        for it in lp
-            .items
-            .iter()
-            .filter(|i| i.action == linker::Action::Conflict)
-        {
-            println!(
-                "{}",
-                ui::warn(&format!(
-                    "{} differs from the repo",
-                    ui::tilde(&app.home.join(&it.rel), &app.home)
-                ))
-            );
+        if dirty > 0 {
+            println!("\n{}", util::dim("uncommitted"));
+            print!("{}", ui::indent(&git_status));
         }
-        for e in &lp.errors {
-            println!("{}", ui::fail(e));
-        }
+    }
+    for it in lp
+        .items
+        .iter()
+        .filter(|i| i.action == linker::Action::Conflict)
+    {
+        eprintln!(
+            "{}",
+            ui::warn(&format!(
+                "{} differs from the repo",
+                ui::tilde(&app.home.join(&it.rel), &app.home)
+            ))
+        );
+    }
+    for e in &lp.errors {
+        eprintln!("{}", ui::fail(e));
     }
     for w in &lp.warnings {
         eprintln!("{}", ui::warn(w));
@@ -585,10 +618,12 @@ pub fn cmd_add_config(app: &App, path: &Path, module: &str, force: bool) -> Resu
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut out = io::stdout();
+    let mut err = io::stderr();
     let mut io = Io {
         interactive: util::stdin_is_tty(),
         input: &mut input,
         out: &mut out,
+        err: &mut err,
     };
     // Relative paths resolve against cwd (like any CLI), `~` against $HOME.
     let abs = util::expand_path(path, &app.home).context("resolving path")?;
@@ -680,11 +715,9 @@ pub fn cmd_unlink(app: &App, dry: bool, copy: bool) -> Result<()> {
         (false, false) => ui::done(&format!("Removed {links}")),
     };
     println!("{msg}");
-    if dry || ui::verbose() {
-        let lines: Vec<String> = done.iter().map(|(mk, w)| ui::item(*mk, w)).collect();
-        for l in ui::capped(&lines) {
-            println!("{l}");
-        }
+    let lines: Vec<String> = done.iter().map(|(mk, w)| ui::item(*mk, w)).collect();
+    for l in ui::capped(&lines) {
+        println!("{l}");
     }
     Ok(())
 }

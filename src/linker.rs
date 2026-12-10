@@ -107,6 +107,8 @@ pub struct LinkResult {
     /// Links that exist (or would) afterwards.
     pub total: usize,
     pub changes: Vec<(Mark, String)>,
+    /// Links that were already right (listed with `-v`).
+    pub unchanged: Vec<String>,
     /// Dry run: rendered conflicts (`!` line + diff).
     pub conflicts: Vec<String>,
 }
@@ -143,8 +145,12 @@ impl LinkResult {
         )
     }
 
+    /// Changed links (capped unless `-v`); with `-v` also every unchanged link.
     pub fn lines(&self) -> Vec<String> {
-        let all: Vec<String> = self.changes.iter().map(|(m, w)| ui::item(*m, w)).collect();
+        let mut all: Vec<String> = self.changes.iter().map(|(m, w)| ui::item(*m, w)).collect();
+        if ui::verbose() {
+            all.extend(self.unchanged.iter().map(|w| ui::item(Mark::Ok, w)));
+        }
         ui::capped(&all)
     }
 }
@@ -175,11 +181,13 @@ pub struct LinkOpts {
     pub on_conflict: OnConflict,
 }
 
-/// Interactive I/O handle: `interactive` = stdin is a TTY.
+/// Interactive I/O handle: `interactive` = stdin is a TTY. Results go to
+/// `out`; warnings, conflicts and prompts to `err` (I.output).
 pub struct Io<'a> {
     pub interactive: bool,
     pub input: &'a mut dyn BufRead,
     pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
 }
 
 pub struct Linker<'a> {
@@ -434,21 +442,21 @@ impl<'a> Linker<'a> {
                 String::new()
             };
             writeln!(
-                io.out,
+                io.err,
                 "{}{of}",
                 ui::warn(&format!("{} differs from the repo", tilde(&it.rel)))
             )?;
-            write!(io.out, "{}", ui::indent(&self.diff(it)?))?;
+            write!(io.err, "{}", ui::indent(&self.diff(it)?))?;
             let choice = loop {
                 write!(
-                    io.out,
+                    io.err,
                     "{} ",
                     ui::ask(&format!(
                         "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
                         util::dim("(uppercase = all)")
                     ))
                 )?;
-                io.out.flush()?;
+                io.err.flush()?;
                 let mut line = String::new();
                 if io.input.read_line(&mut line)? == 0 {
                     bail!("aborted, nothing changed");
@@ -593,6 +601,12 @@ impl<'a> Linker<'a> {
         let mut res = LinkResult {
             counts,
             total: counts.ok + counts.create + counts.normalize + counts.heal + counts.conflict,
+            unchanged: plan
+                .items
+                .iter()
+                .filter(|i| i.action == Action::Ok)
+                .map(|i| tilde(&i.rel))
+                .collect(),
             ..LinkResult::default()
         };
         if opts.dry {
@@ -714,7 +728,7 @@ impl<'a> Linker<'a> {
                     // already managed: nothing to do
                 } else {
                     writeln!(
-                        io.out,
+                        io.err,
                         "{}",
                         ui::warn(&format!("skipped {} (symlink or special file)", tilde(&r)))
                     )?;
@@ -763,15 +777,15 @@ impl<'a> Linker<'a> {
         let sus = suspicious(self.home, &files)?;
         if !sus.is_empty() && !force {
             for s in &sus {
-                writeln!(io.out, "{}", ui::warn(s))?;
+                writeln!(io.err, "{}", ui::warn(s))?;
             }
             if !io.interactive {
                 bail!(
                     "nothing changed: possible secrets or large files (add --force to add anyway)"
                 );
             }
-            write!(io.out, "{} ", ui::ask("Add anyway? [y/N]"))?;
-            io.out.flush()?;
+            write!(io.err, "{} ", ui::ask("Add anyway? [y/N]"))?;
+            io.err.flush()?;
             let mut line = String::new();
             io.input.read_line(&mut line)?;
             if !matches!(line.trim(), "y" | "Y" | "yes") {
@@ -1033,12 +1047,15 @@ mod tests {
             let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp = input.as_bytes();
+            let mut err = Vec::new();
             let mut io = Io {
                 interactive,
                 input: &mut inp,
                 out: &mut out,
+                err: &mut err,
             };
             let r = l.link(opts, &mut io).map(|res| res.counts);
+            out.extend(err);
             (r, String::from_utf8(out).unwrap())
         }
 
@@ -1053,12 +1070,15 @@ mod tests {
             let l = Linker::new(&self.home, &self.repo, &m, &active);
             let mut out = Vec::new();
             let mut inp: &[u8] = b"";
+            let mut err = Vec::new();
             let mut io = Io {
                 interactive: false,
                 input: &mut inp,
                 out: &mut out,
+                err: &mut err,
             };
             l.add(&self.home.join(path), module, force, &mut io)?;
+            out.extend(err);
             Ok(String::from_utf8(out).unwrap())
         }
 

@@ -592,6 +592,22 @@ fn v17_installs_false_init_and_sync_never_install() {
 }
 
 #[test]
+fn warnings_go_to_stderr() {
+    let e = Env::with_repo(SCRIPTED, &["base"]);
+    put(&e.repo.join("setup/bsae.sh"), "apply() { :; }\n");
+    let o = e.run(&["status"]);
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr),
+    );
+    assert!(
+        err.contains("bsae.sh never runs") && !out.contains("never runs"),
+        "{out}{err}"
+    );
+    assert!(out.contains("profiles"), "{out}");
+}
+
+#[test]
 fn orphan_setup_scripts_are_reported() {
     let e = Env::with_repo(SCRIPTED, &["base"]);
     put(&e.repo.join("setup/base.sh"), "apply() { :; }\n");
@@ -636,13 +652,24 @@ fn config_shows_and_validates() {
 fn status_counts_by_default_lists_with_verbose() {
     let e = Env::standard();
     put(&e.repo.join("modules/base/.zshrc"), "z");
+    put(&e.repo.join("modules/base/.vimrc"), "v");
+    e.git(&e.repo, &["init", "-q", "-b", "main"]);
     let out = e.ok(&["status"]);
     assert!(
-        out.contains("1 to link") && out.contains("status -v") && !out.contains("~/.zshrc"),
+        out.contains("2 to link") && out.contains("status -v") && !out.contains("~/.zshrc"),
         "{out}"
     );
+    e.ok(&["link"]);
+    put(&e.repo.join("modules/base/.newrc"), "n");
     let out = e.ok(&["status", "-v"]);
-    assert!(out.contains("+ ~/.zshrc"), "{out}");
+    assert!(
+        out.contains("+ ~/.newrc") && out.contains("✓ ~/.zshrc"),
+        "{out}"
+    );
+    assert!(
+        out.contains("uncommitted") && out.contains("dots.toml"),
+        "{out}"
+    );
 }
 
 // ------------------------------------------------------------------ V11
@@ -703,7 +730,10 @@ fn v18_unlink_copy_materializes_files() {
 
     let before = snapshot(&e.root);
     let out = e.ok(&["unlink", "--copy", "--dry"]);
-    assert!(out.contains("would replace 2"), "{out}");
+    assert!(
+        out.contains("would replace 2") && out.contains("= ~/.config/app/conf"),
+        "{out}"
+    );
     assert_eq!(snapshot(&e.root), before);
 
     e.ok(&["unlink", "--copy"]);
@@ -842,6 +872,7 @@ fn sync_pushes_and_second_machine_clones() {
     assert!(out.contains("Not pushing 1 commit"), "{out}");
     a.ok(&["-y"]);
 
+    // a pushes again; after a fetch, b's status says it is behind
     let b = Env::new();
     b.ok(&[
         "init",
@@ -852,6 +883,13 @@ fn sync_pushes_and_second_machine_clones() {
     ]);
     assert_eq!(fs::read_to_string(b.home.join(".vimrc")).unwrap(), "v");
     assert!(is_link(&b.home.join(".zshrc")));
+    put(&a.repo.join("modules/base/.extra"), "x");
+    a.ok(&["-y"]);
+    b.git(&b.repo, &["fetch", "-q"]);
+    let out = b.ok(&["status"]);
+    assert!(out.contains("main, 1 behind"), "{out}");
+    let out = b.ok(&[]);
+    assert!(out.contains("Pulled 1 commit"), "{out}");
 }
 
 #[test]

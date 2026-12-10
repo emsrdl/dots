@@ -278,13 +278,23 @@ fn label(tool: &str) -> String {
 struct Exec<'a> {
     runner: &'a mut dyn Runner,
     out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
     failed: Vec<String>,
 }
 
 impl Exec<'_> {
+    /// A result line on stdout.
     fn line(&mut self, s: &str) -> Result<()> {
         writeln!(self.out, "{s}")?;
         Ok(self.out.flush()?)
+    }
+
+    /// A warning or failure, with optional tool output under it, on stderr.
+    fn diag(&mut self, s: &str, detail: &str) -> Result<()> {
+        self.out.flush()?;
+        writeln!(self.err, "{s}")?;
+        write!(self.err, "{detail}")?;
+        Ok(self.err.flush()?)
     }
 
     /// Run quietly unless `-v`; on failure show the tool's output.
@@ -322,15 +332,17 @@ impl Exec<'_> {
         if bad.is_empty() {
             return self.line(&ui::done(&format!("{}{what}{}", label(tool), timing(t))));
         }
-        self.line(&ui::warn(&format!(
-            "{}{} of {} installed, failed: {}{}",
-            label(tool),
-            pkgs.len() - bad.len(),
-            pkgs.len(),
-            bad.join(", "),
-            timing(t)
-        )))?;
-        write!(self.out, "{detail}")?;
+        self.diag(
+            &ui::warn(&format!(
+                "{}{} of {} installed, failed: {}{}",
+                label(tool),
+                pkgs.len() - bad.len(),
+                pkgs.len(),
+                bad.join(", "),
+                timing(t)
+            )),
+            &detail,
+        )?;
         self.failed
             .extend(bad.iter().map(|p| format!("{tool} {p}")));
         Ok(())
@@ -414,6 +426,7 @@ pub fn run(
     dry: bool,
     runner: &mut dyn Runner,
     out: &mut dyn Write,
+    err: &mut dyn Write,
 ) -> Result<()> {
     if plan.is_empty() {
         writeln!(out, "{}", ui::done("Nothing to install"))?;
@@ -426,6 +439,7 @@ pub fn run(
     let mut x = Exec {
         runner,
         out,
+        err,
         failed: Vec::new(),
     };
 
@@ -456,17 +470,15 @@ pub fn run(
                         x.line(&ui::done(&format!("{}{what}{}", label("brew"), timing(t))))?
                     }
                     Err(d) => {
-                        x.line(&ui::fail(&format!(
-                            "{}{what} failed{}",
-                            label("brew"),
-                            timing(t)
-                        )))?;
-                        write!(x.out, "{d}")?;
+                        x.diag(
+                            &ui::fail(&format!("{}{what} failed{}", label("brew"), timing(t))),
+                            &d,
+                        )?;
                         x.failed.push("brew bundle".into());
                     }
                 }
             }
-            None => x.line(&ui::warn("skipped brew packages: `brew` not found"))?,
+            None => x.diag(&ui::warn("skipped brew packages: `brew` not found"), "")?,
         }
     }
 
@@ -476,7 +488,7 @@ pub fn run(
                 let base = env.privileged(p, &["-S", "--noconfirm", "--needed"]);
                 x.batch("pacman", base, &plan.pacman)?;
             }
-            None => x.line(&ui::warn("skipped pacman packages: `pacman` not found"))?,
+            None => x.diag(&ui::warn("skipped pacman packages: `pacman` not found"), "")?,
         }
     }
 
@@ -486,16 +498,17 @@ pub fn run(
                 let noninteractive = ("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string());
                 let mut update = env.privileged(p.clone(), &["update"]);
                 update.env.push(noninteractive.clone());
-                if x.step(&update)?.is_err() {
-                    x.line(&ui::warn(
-                        "apt-get update failed; installing from cached package lists",
-                    ))?;
+                if let Err(d) = x.step(&update)? {
+                    x.diag(
+                        &ui::warn("apt-get update failed; installing from cached package lists"),
+                        &d,
+                    )?;
                 }
                 let mut base = env.privileged(p, &["install", "-y"]);
                 base.env.push(noninteractive);
                 x.batch("apt", base, &plan.apt)?;
             }
-            None => x.line(&ui::warn("skipped apt packages: `apt-get` not found"))?,
+            None => x.diag(&ui::warn("skipped apt packages: `apt-get` not found"), "")?,
         }
     }
 
@@ -505,9 +518,12 @@ pub fn run(
                 let base = Step::new(m, &["use", "--global", "--yes"]);
                 x.batch("mise", base, &plan.mise)?;
             }
-            None => x.line(&ui::warn(
-                "skipped mise tools: `mise` not found (install: curl https://mise.run | sh)",
-            ))?,
+            None => x.diag(
+                &ui::warn(
+                    "skipped mise tools: `mise` not found (install: curl https://mise.run | sh)",
+                ),
+                "",
+            )?,
         }
     }
 
@@ -519,7 +535,7 @@ pub fn run(
         let code = match res {
             Ok((c, _)) => c,
             Err(e) => {
-                x.line(&ui::fail(&format!("{}{name}: {e:#}", label("setup"))))?;
+                x.diag(&ui::fail(&format!("{}{name}: {e:#}", label("setup"))), "")?;
                 x.failed.push(format!("setup/{name}"));
                 continue;
             }
@@ -531,7 +547,7 @@ pub fn run(
                 timing(t)
             )))?,
             Err(msg) => {
-                x.line(&ui::fail(&format!("{}{name}: {msg}", label("setup"))))?;
+                x.diag(&ui::fail(&format!("{}{name}: {msg}", label("setup"))), "")?;
                 x.failed.push(format!("setup/{name}"));
             }
         }
@@ -604,7 +620,9 @@ pacman = ["ghostty"]
 
     fn run_with(env: &Env, plan: &Plan, fake: &mut Fake, dry: bool) -> (Result<()>, String) {
         let mut out = Vec::new();
-        let r = run(plan, env, Path::new("/r"), dry, fake, &mut out);
+        let mut err = Vec::new();
+        let r = run(plan, env, Path::new("/r"), dry, fake, &mut out, &mut err);
+        out.extend(err);
         (r, String::from_utf8(out).unwrap())
     }
 
@@ -717,7 +735,17 @@ pacman = ["ghostty"]
             is_root: false,
         };
         let mut out = Vec::new();
-        let r = run(&plan, &env, &repo, false, &mut RealRunner, &mut out);
+        let mut err = Vec::new();
+        let r = run(
+            &plan,
+            &env,
+            &repo,
+            false,
+            &mut RealRunner,
+            &mut out,
+            &mut err,
+        );
+        out.extend(err);
         let applied = if repo.join("applied").exists() {
             "[A]"
         } else {
@@ -789,7 +817,15 @@ pacman = ["ghostty"]
             find: &|_: &str| None,
             is_root: false,
         };
-        let r = run(&plan, &env, &repo, false, &mut RealRunner, &mut Vec::new());
+        let r = run(
+            &plan,
+            &env,
+            &repo,
+            false,
+            &mut RealRunner,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
         assert!(r.unwrap_err().to_string().contains("setup/a.sh"));
         assert!(repo.join("b-ran").exists());
     }

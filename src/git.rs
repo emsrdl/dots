@@ -12,10 +12,37 @@ pub struct Git {
 
 fn check(out: Output, what: &str) -> Result<String> {
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        bail!("git {what} failed: {}", err.trim());
+        // Both streams: hooks and merge conflicts report on stdout.
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            String::from_utf8_lossy(&out.stdout).trim()
+        );
+        bail!("git {what} failed: {}", text.trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Lines of quiet git output worth showing even on success (e.g. autostash conflicts).
+fn notable(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            let lower = l.to_lowercase();
+            lower.contains("conflict")
+                || lower.starts_with("warning:")
+                || lower.starts_with("error:")
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Result of `pull`: commits that came from the upstream, notable git messages.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Pulled {
+    pub commits: usize,
+    pub notes: Vec<String>,
 }
 
 /// `git clone <url> <dir>`: quiet unless `-v` (prompts still reach the terminal).
@@ -102,10 +129,22 @@ impl Git {
         check(out, &args.join(" "))
     }
 
-    /// Quiet (output only in the error) unless `-v`, then inherit stdio.
-    fn run(&self, args: &[&str]) -> Result<()> {
+    /// Quiet unless `-v` (then inherit stdio). Returns the captured stdout +
+    /// stderr on success; on failure the error carries both.
+    fn run(&self, args: &[&str]) -> Result<String> {
         if !crate::ui::verbose() {
-            return self.read(args).map(|_| ());
+            let out = self
+                .cmd()
+                .args(args)
+                .output()
+                .context("running git (is it installed?)")?;
+            let both = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            check(out, &args.join(" "))?;
+            return Ok(both);
         }
         let st = self
             .cmd()
@@ -115,7 +154,7 @@ impl Git {
         if !st.success() {
             bail!("git {} failed ({st})", args.join(" "));
         }
-        Ok(())
+        Ok(String::new())
     }
 
     fn ok(&self, args: &[&str]) -> bool {
@@ -176,22 +215,36 @@ impl Git {
             .map(|s| s.trim().to_string())
     }
 
-    /// `git pull --autostash`: number of new commits, `None` without an upstream.
-    pub fn pull(&self) -> Result<Option<usize>> {
+    /// `git pull --autostash`; `None` without an upstream. Counts only commits
+    /// that came from the upstream (not rebased local commits or a merge commit).
+    /// Fails if the pull left conflicts, e.g. re-applying the autostash, so they
+    /// are never committed.
+    pub fn pull(&self) -> Result<Option<Pulled>> {
         if self.upstream().is_none() {
             return Ok(None);
         }
         let before = self.head();
-        self.run(&["pull", "--autostash"])?;
-        let n = match (before, self.head()) {
-            (Some(b), Some(a)) if a != b => self
-                .read(&["rev-list", "--count", &format!("{b}..{a}")])?
+        let output = self.run(&["pull", "--autostash"])?;
+        let conflicted = self.read(&["diff", "--name-only", "--diff-filter=U"])?;
+        if !conflicted.trim().is_empty() {
+            bail!(
+                "the pull left conflicts in {}; resolve them (git -C {} status), then run dots again",
+                conflicted.split_whitespace().collect::<Vec<_>>().join(", "),
+                self.dir.display()
+            );
+        }
+        let commits = match before {
+            Some(b) => self
+                .read(&["rev-list", "--count", &format!("{b}..@{{u}}")])?
                 .trim()
                 .parse()
                 .unwrap_or(0),
-            _ => 0,
+            None => 0,
         };
-        Ok(Some(n))
+        Ok(Some(Pulled {
+            commits,
+            notes: notable(&output),
+        }))
     }
 
     /// `git status --short` output (empty = clean).
@@ -225,22 +278,55 @@ impl Git {
             .parse()?)
     }
 
+    /// Upstream commits not yet in HEAD (as of the last fetch).
+    pub fn behind(&self) -> Result<usize> {
+        if self.upstream().is_none() || !self.has_commits() {
+            return Ok(0);
+        }
+        Ok(self
+            .read(&["rev-list", "--count", "HEAD..@{u}"])?
+            .trim()
+            .parse()?)
+    }
+
     /// `--stat` of the last commit (for `-v`).
     pub fn last_commit_stat(&self) -> Result<String> {
         self.read(&["show", "--stat", "--format=", "HEAD"])
     }
 
-    /// Where a push goes, e.g. `origin/main` (`None` without a remote).
+    fn config(&self, key: &str) -> Option<String> {
+        self.read(&["config", "--get", key])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Where `push` sends commits, e.g. `origin/main`, honouring
+    /// `branch.<name>.pushRemote` and `remote.pushDefault` like git does
+    /// (`None` without a remote).
     pub fn push_target(&self) -> Option<String> {
-        if let Some(u) = self.upstream() {
-            return Some(u);
+        let branch = self.branch()?;
+        let upstream = self.upstream();
+        let up_remote = upstream
+            .as_deref()
+            .and_then(|u| u.split_once('/'))
+            .map(|(r, _)| r.to_string());
+        let remote = self
+            .config(&format!("branch.{branch}.pushRemote"))
+            .or_else(|| self.config("remote.pushDefault"))
+            .or(up_remote.clone())
+            .or_else(|| {
+                let remotes = self.remotes().ok()?;
+                remotes
+                    .iter()
+                    .find(|r| *r == "origin")
+                    .or(remotes.first())
+                    .cloned()
+            })?;
+        match upstream {
+            Some(u) if Some(&remote) == up_remote.as_ref() => Some(u),
+            _ => Some(format!("{remote}/{branch}")),
         }
-        let remotes = self.remotes().ok()?;
-        let remote = remotes
-            .iter()
-            .find(|r| *r == "origin")
-            .or(remotes.first())?;
-        Some(format!("{remote}/{}", self.branch()?))
     }
 
     /// Push; sets upstream on first push. Returns false if no remote.
@@ -312,6 +398,18 @@ mod tests {
         assert!(g.last_commit_stat().unwrap().contains('a'));
         assert!(g.push().unwrap());
         assert_eq!(g.upstream().as_deref(), Some("origin/main"));
+        assert_eq!(g.push_target().as_deref(), Some("origin/main"));
+        // pushRemote redirects pushes: the target must follow it
+        let fork = tmp.path().join("fork.git");
+        g.read(&["init", "--bare", "-b", "main", fork.to_str().unwrap()])
+            .unwrap();
+        g.read(&["remote", "add", "fork", fork.to_str().unwrap()])
+            .unwrap();
+        g.read(&["config", "branch.main.pushRemote", "fork"])
+            .unwrap();
+        assert_eq!(g.push_target().as_deref(), Some("fork/main"));
+        g.read(&["config", "--unset", "branch.main.pushRemote"])
+            .unwrap();
         assert_eq!(g.ahead().unwrap(), 0);
 
         // second clone pulls the change with --autostash over a dirty tree
@@ -323,12 +421,52 @@ mod tests {
         g.commit_all("b").unwrap();
         g.push().unwrap();
         std::fs::write(other.join("a"), "local edit").unwrap();
-        assert_eq!(o.pull().unwrap(), Some(1));
+        assert_eq!(o.pull().unwrap().map(|p| p.commits), Some(1));
         assert!(other.join("b").exists());
         assert_eq!(
             std::fs::read_to_string(other.join("a")).unwrap(),
             "local edit"
         );
+    }
+
+    #[test]
+    fn pull_counts_upstream_commits_and_stops_on_autostash_conflicts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = tmp.path().join("r.git");
+        Git::new(tmp.path())
+            .read(&["init", "--bare", "-b", "main", bare.to_str().unwrap()])
+            .unwrap();
+        let a = Git::new(&tmp.path().join("a"));
+        std::fs::create_dir(tmp.path().join("a")).unwrap();
+        a.init().unwrap();
+        configure(&a);
+        a.read(&["remote", "add", "origin", bare.to_str().unwrap()])
+            .unwrap();
+        std::fs::write(tmp.path().join("a/f"), "1\n").unwrap();
+        a.commit_all("one").unwrap();
+        a.push().unwrap();
+        let bdir = tmp.path().join("b");
+        clone(bare.to_str().unwrap(), &bdir).unwrap();
+        let b = Git::new(&bdir);
+        configure(&b);
+        b.read(&["config", "pull.rebase", "true"]).unwrap();
+
+        // b has a local commit; a pushes one: rebase pull counts 1, not 2
+        std::fs::write(bdir.join("g"), "local\n").unwrap();
+        b.commit_all("local").unwrap();
+        std::fs::write(tmp.path().join("a/f"), "2\n").unwrap();
+        a.commit_all("two").unwrap();
+        a.push().unwrap();
+        assert_eq!(b.pull().unwrap().unwrap().commits, 1);
+        assert_eq!(b.behind().unwrap(), 0);
+
+        // uncommitted edit that conflicts with the incoming change → error, no commit
+        std::fs::write(tmp.path().join("a/f"), "3\n").unwrap();
+        a.commit_all("three").unwrap();
+        a.push().unwrap();
+        std::fs::write(bdir.join("f"), "mine\n").unwrap();
+        let e = b.pull().unwrap_err().to_string();
+        assert!(e.contains("conflicts in f"), "{e}");
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub enum Mark {
     Restored,
     Skipped,
     Copied,
+    /// Already right (only listed with `-v`).
+    Ok,
 }
 
 pub fn item(mark: Mark, what: &str) -> String {
@@ -58,6 +60,7 @@ pub fn item(mark: Mark, what: &str) -> String {
         Mark::Restored => yellow("→"),
         Mark::Skipped => dim("·"),
         Mark::Copied => cyan("="),
+        Mark::Ok => dim("✓"),
     };
     format!("  {sym} {what}")
 }
