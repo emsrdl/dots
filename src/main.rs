@@ -60,7 +60,7 @@ enum Cmd {
         /// Accept suggestions without asking
         #[arg(short = 'y', long)]
         yes: bool,
-        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
         // Value docs only in completions; shown in --help they switch it to the long layout.
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
@@ -74,7 +74,7 @@ enum Cmd {
     Link {
         #[command(flatten)]
         dry: Dry,
-        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
@@ -82,7 +82,7 @@ enum Cmd {
     Status,
     /// Check dots.toml and whether linking works on this machine (changes nothing)
     Check,
-    /// Add a config, setup script, or module to the repo
+    /// Add a config, setup script, or module to the dotfiles repo
     Add {
         #[command(subcommand)]
         what: AddCmd,
@@ -156,7 +156,7 @@ struct SyncArgs {
     /// Commit message
     #[arg(short, long)]
     message: Option<String>,
-    /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+    /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
     #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
     on_conflict: OnConflict,
 }

@@ -5,11 +5,11 @@
 - A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
 - An **install** is packages and/or a setup script without a folder, e.g. system settings.
 - A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.
-- Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in the repo.
+- Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in your dotfiles repo.
 
 ## Getting started
 
-**New machine, existing dots repo**
+**New machine, existing dotfiles repo**
 
 ```bash
 dots init git@github.com:you/dotfiles.git
@@ -23,7 +23,7 @@ Without questions, e.g. in a script: `dots init <url> --profile base --profile m
 
 ```bash
 dots init                                  # ~/.files: git, modules/base/, dots.toml, README.md
-dots add config ~/.config/fish -m base     # move a config into the repo, link it back
+dots add config ~/.config/fish -m base     # move a config into ~/.files, link it back
 git -C ~/.files remote add origin git@github.com:you/dotfiles.git
 dots -y                                    # commit and push
 ```
@@ -45,7 +45,7 @@ git pull && dots init
 
 dots would take over stow's links to single files, but stow also links whole folders (`~/.config/fish → .files/base/.config/fish`). dots stops at those before changing anything and names them.
 
-**Other layouts** (files at the repo root, chezmoi, bare repos): move files into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`.
+**Other layouts** (files at the top of the dotfiles repo, chezmoi, bare repos): move files into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`.
 
 ## Commands
 
@@ -67,7 +67,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 | `dots self-update` | Update dots to the latest release (installed with `install.sh` or from Releases) |
 | `dots completions <shell>` | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it) |
 
-`-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
+`-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another dotfiles repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 
 ## Changing dots.toml
 
@@ -85,7 +85,7 @@ dots                                       # commit, push
 
 ## Per-machine settings
 
-Configs are the same on every machine; differences go in a local file that the shared config includes and that never enters the repo, e.g. `~/.gitconfig.local` (`[include] path = ~/.gitconfig.local`) or `~/.config/fish/local.fish` (`test -f …; and source …`). dots leaves such files alone, and `dots add config` keeps `local.*` / `*.local` files out of the repo.
+Configs are the same on every machine; differences go in a local file that the shared config includes and that never enters the dotfiles repo, e.g. `~/.gitconfig.local` (`[include] path = ~/.gitconfig.local`) or `~/.config/fish/local.fish` (`test -f …; and source …`). dots leaves such files alone, and `dots add config` keeps `local.*` / `*.local` files out of the repo.
 
 ## Shell completion
 
@@ -126,7 +126,7 @@ systemctl --user enable --now dots-update.timer
 loginctl enable-linger "$USER"     # keep user timers running without a login session
 ```
 
-Or with cron: `0 4 * * * $HOME/.local/bin/dots self-update`. Both files can live in a module, so every server gets them from the repo. Already using mise? `mise use -g github:emsrdl/dots` installs dots from the same releases and `mise upgrade` updates it.
+Or with cron: `0 4 * * * $HOME/.local/bin/dots self-update`. Both files can live in a module, so every server gets them from your dotfiles repo. Already using mise? `mise use -g github:emsrdl/dots` installs dots from the same releases and `mise upgrade` updates it.
 
 ## Leaving
 

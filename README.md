@@ -21,10 +21,10 @@ $ dots
 
 ## Why dots
 
-- **Edit in place.** Configs are links into the repo: editing `~/.config/fish/config.fish` edits the repo. No `apply`, no copies drifting apart.
-- **Plain files.** No templates, no renamed files. The repo reads like your `$HOME`.
+- **Edit in place.** Configs are links into your dotfiles repo: editing `~/.config/fish/config.fish` edits the repo. No `apply`, no copies drifting apart.
+- **Plain files.** No templates, no renamed files. The dotfiles repo reads like your `$HOME`.
 - **Safe.** Plans first, changes nothing if anything is off, asks with a diff, backs up before replacing. Copies that apps write over your links quietly become links again.
-- **Every machine, one repo.** Profiles pick folders, packages (`brew`, `pacman`, `apt`, `mise`), and setup scripts per machine.
+- **Every machine, one dotfiles repo.** Profiles pick folders, packages (`brew`, `pacman`, `apt`, `mise`), and setup scripts per machine.
 - **No lock-in.** `dots unlink --copy` leaves real files behind.
 - **One static binary** for macOS and Linux.
 
@@ -93,12 +93,12 @@ More in the [Guide](docs/guide.md) (how it fits together, moving from GNU Stow, 
 
 ## Compared to
 
-| | dots | Stow | chezmoi | yadm |
-| --- | --- | --- | --- | --- |
-| Files in `$HOME` | symlinks | symlinks | copies | repo itself |
-| Per machine | profiles | by hand | templates | file suffixes |
-| Packages & setup | built in | – | scripts | bootstrap |
-| Conflicts | diff, adopt or restore + backup | abort | diff/merge | git |
+|                  | dots                            | Stow     | chezmoi    | yadm          |
+| ---------------- | ------------------------------- | -------- | ---------- | ------------- |
+| Files in `$HOME` | symlinks                        | symlinks | copies     | repo itself   |
+| Per machine      | profiles                        | by hand  | templates  | file suffixes |
+| Packages & setup | built in                        | –        | scripts    | bootstrap     |
+| Conflicts        | diff, adopt or restore + backup | abort    | diff/merge | git           |
 
 No templating and no secret encryption, on purpose: give a machine its own module or source a local file instead. If you need templates or encrypted secrets, use chezmoi.
 
