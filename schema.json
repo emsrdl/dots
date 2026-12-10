@@ -69,15 +69,24 @@
       ]
     },
     "os": {
-      "type": "string",
-      "enum": [
-        "macos",
-        "mac",
-        "darwin",
-        "osx",
-        "linux",
-        "windows",
-        "win"
+      "description": "macos, linux or windows (aliases mac, darwin, osx, win; case and surrounding spaces ignored).",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "macos",
+            "mac",
+            "darwin",
+            "osx",
+            "linux",
+            "windows",
+            "win"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*([Mm][Aa][Cc]([Oo][Ss])?|[Dd][Aa][Rr][Ww][Ii][Nn]|[Oo][Ss][Xx]|[Ll][Ii][Nn][Uu][Xx]|[Ww][Ii][Nn]([Dd][Oo][Ww][Ss])?)\\s*$"
+        }
       ]
     },
     "profile": {
@@ -137,7 +146,10 @@
           "description": "Homebrew formulae; \"cask:<name>\" for casks (macOS only).",
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "string",
+            "not": {
+              "const": "cask:"
+            }
           }
         },
         "pacman": {
