@@ -705,6 +705,12 @@ fn completions_cover_commands_flags_and_values() {
         );
     }
     e.fail(&["completions", "tcsh"]);
+    // Value docs stay out of --help, which keeps it the compact one-line layout.
+    let help = e.ok(&["--help"]);
+    assert!(
+        !help.contains("Possible values:") && help.contains("prompt, abort, adopt, restore"),
+        "{help}"
+    );
 }
 
 #[test]
