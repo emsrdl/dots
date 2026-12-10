@@ -65,9 +65,9 @@ Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), or `c
 Tab completion: Homebrew sets it up. Otherwise:
 
 ```bash
-dots completions fish > ~/.config/fish/completions/dots.fish
-dots completions zsh > ~/.zfunc/_dots                         # with fpath=(~/.zfunc $fpath) before compinit
-dots completions bash > ~/.local/share/bash-completion/completions/dots
+mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish
+mkdir -p ~/.zfunc && dots completions zsh > ~/.zfunc/_dots   # and fpath=(~/.zfunc $fpath) before compinit
+mkdir -p ~/.local/share/bash-completion/completions && dots completions bash > ~/.local/share/bash-completion/completions/dots
 ```
 
 ### Updating

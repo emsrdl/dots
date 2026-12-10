@@ -100,7 +100,7 @@ enum Cmd {
     /// Print shell completions for fish, zsh, bash, elvish or powershell
     ///
     /// Homebrew installs them for you. Otherwise, e.g.:
-    /// `dots completions fish > ~/.config/fish/completions/dots.fish`
+    /// `mkdir -p ~/.config/fish/completions && dots completions fish > ~/.config/fish/completions/dots.fish`
     Completions {
         /// Shell to generate them for
         #[arg(value_enum)]
