@@ -60,6 +60,14 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 
+### I.output (terminal)
+- One line per result; details only when something changed, conflicts, or fails. Global `-v/--verbose` shows everything (every file, every link, tool output).
+- Prefixes: `✓` done (past tense: "Pushed", "Linked"), `!` warning, `?` question, `✗` error. Changed links are listed under their summary: `+` new, `=` healed, `~` relinked, `−` removed, `←` adopted, `→` restored, `·` skipped; at most 10 lines unless `-v`.
+- Nothing to do → a single line (`✓ Up to date · 57 links`).
+- git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
+- Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
+- Errors and warnings go to stderr; colours only on a TTY and never with `NO_COLOR`.
+
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
 - V2: 3-phase link pipeline (Plan → Decide → Apply) guarantees zero mutations if any hard error exists (duplicate target across simultaneously active modules, foreign symlink, file-vs-dir conflict, non-dir ancestor, ancestor = dir symlink into `<repo>` (folded dir), target path inside `<repo>`).
@@ -121,6 +129,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T35 | x | Revert T34: release PRs are merged by hand (overview, batching, fewer moving parts) | — |
 | T36 | x | Immutable-release-safe pipeline: release-please creates a draft; builds use the release `sha`; binaries + `SHA256SUMS` attached before publishing | — |
 | T37 | x | Release job: release-please creates the release only (`skip-github-pull-request`), the workflow tags the release commit, then release-please plans the next PR (`skip-github-release`); action v5 (Node 24) | — |
+| T38 | x | Minimal output for every command (I.output): `ui` module, quiet git and package managers, global `-v` | I.output, I.cli, V1 |
 
 ## §B
 | id | date | cause | fix |
