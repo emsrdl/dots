@@ -30,6 +30,7 @@ pub fn cmd_init(
         );
     }
     let repo = repo_dir(dir, None, &home)?;
+    let existed = repo.exists();
 
     if let Some(url) = url {
         if repo.exists() && fs::read_dir(&repo)?.next().is_some() {
@@ -81,6 +82,9 @@ pub fn cmd_init(
             if let Some(url) = url {
                 // Cloned by this run into an absent or empty dir: undo it.
                 fs::remove_dir_all(&repo)?;
+                if existed {
+                    fs::create_dir(&repo)?;
+                }
                 bail!(
                     "{url} doesn't look like a dotfiles repo{why}. Removed the clone again; check the URL"
                 );

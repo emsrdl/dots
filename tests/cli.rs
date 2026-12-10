@@ -1008,6 +1008,11 @@ fn v23_init_only_moves_folders_that_mirror_home() {
         "{out}"
     );
     assert!(!e.repo.exists() && !e.config_path().exists());
+
+    // an empty ~/.files that was there before stays, empty
+    fs::create_dir(&e.repo).unwrap();
+    e.fail(&["init", code.to_str().unwrap()]);
+    assert!(e.repo.is_dir() && fs::read_dir(&e.repo).unwrap().next().is_none());
 }
 
 #[test]
