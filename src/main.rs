@@ -58,8 +58,9 @@ enum Cmd {
         /// Accept suggestions without asking
         #[arg(short = 'y', long)]
         yes: bool,
-        /// What to do with files that differ from the repo
-        #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        // Value docs only in completions; shown in --help they switch it to the long layout.
+        #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
     /// Install packages and run setup scripts of this machine's profiles
@@ -71,8 +72,8 @@ enum Cmd {
     Link {
         #[command(flatten)]
         dry: Dry,
-        /// What to do with files that differ from the repo
-        #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+        /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+        #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
     /// Overview of this machine: profiles, modules, links, git
@@ -153,8 +154,8 @@ struct SyncArgs {
     /// Commit message
     #[arg(short, long)]
     message: Option<String>,
-    /// What to do with files that differ from the repo
-    #[arg(long, value_enum, default_value_t = OnConflict::Prompt)]
+    /// What to do with files that differ from the repo: prompt, abort, adopt, restore
+    #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
     on_conflict: OnConflict,
 }
 
