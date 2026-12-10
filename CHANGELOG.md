@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/emsrdl/dots/compare/v0.1.2...v0.2.0) (2026-12-10)
+
+
+### Features
+
+* JSON schema for dots.toml ([#14](https://github.com/emsrdl/dots/issues/14)) ([ec4efae](https://github.com/emsrdl/dots/commit/ec4efae376fd1d50297bc5647dfe44a66db1e7c8))
+* minimal, consistent output for every command ([#13](https://github.com/emsrdl/dots/issues/13)) ([2171d8b](https://github.com/emsrdl/dots/commit/2171d8b5be64e212eab7cc9cd63506bda37f3f7e))
+
 ## [0.1.2](https://github.com/emsrdl/dots/compare/v0.1.1...v0.1.2) (2026-12-09)
 
 
