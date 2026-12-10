@@ -90,7 +90,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V17: `installs = false` → `init` skips packages + setup scripts; explicit `dots install` still runs, with a notice. `dots` (sync) never installs.
 - V18: `dots unlink --copy` replaces every owned link atomically (temp copy in target dir + `rename`) with the repo file's bytes and mode; repo files untouched; dangling owned links are removed; foreign entries untouched (V6).
 - V19: (retired with T26.)
-- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`), `setup/*.sh` naming no unit. Shown by `dots`, `link`, `install`, `status`, `init`, `check`. A profile not used by this machine never warns.
+- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
 
 ## §T
 | id | status | task | cites |
