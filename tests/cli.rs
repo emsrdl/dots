@@ -1009,10 +1009,14 @@ fn v23_init_only_moves_folders_that_mirror_home() {
     );
     assert!(!e.repo.exists() && !e.config_path().exists());
 
-    // an empty ~/.files that was there before stays, empty
+    // an empty ~/.files that was there before stays, empty, with its permissions
+    use std::os::unix::fs::PermissionsExt;
     fs::create_dir(&e.repo).unwrap();
+    fs::set_permissions(&e.repo, fs::Permissions::from_mode(0o700)).unwrap();
     e.fail(&["init", code.to_str().unwrap()]);
     assert!(e.repo.is_dir() && fs::read_dir(&e.repo).unwrap().next().is_none());
+    let mode = fs::metadata(&e.repo).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
 }
 
 #[test]

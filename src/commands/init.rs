@@ -80,10 +80,19 @@ pub fn cmd_init(
         if names.is_empty() {
             let why = skipped.map(|s| format!(": {s}")).unwrap_or_default();
             if let Some(url) = url {
-                // Cloned by this run into an absent or empty dir: undo it.
-                fs::remove_dir_all(&repo)?;
+                // Cloned by this run into an absent or empty dir: undo it,
+                // keeping a folder that was there (and its permissions).
                 if existed {
-                    fs::create_dir(&repo)?;
+                    for entry in fs::read_dir(&repo)? {
+                        let path = entry?.path();
+                        if path.is_dir() && !path.is_symlink() {
+                            fs::remove_dir_all(&path)?;
+                        } else {
+                            fs::remove_file(&path)?;
+                        }
+                    }
+                } else {
+                    fs::remove_dir_all(&repo)?;
                 }
                 bail!(
                     "{url} doesn't look like a dotfiles repo{why}. Removed the clone again; check the URL"
