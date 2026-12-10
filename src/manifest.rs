@@ -412,7 +412,7 @@ impl Manifest {
 }
 
 /// `dots.toml` text with `module` appended to `profile`'s modules, or to a new
-/// profile named after the module. A plain text edit keeps comments and layout;
+/// profile named after the module. Only inserts text, so comments and layout stay;
 /// it only counts if the result parses to exactly the old manifest plus `module`.
 pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<String> {
     let m = Manifest::parse(src)?;
@@ -551,29 +551,66 @@ fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
             &format!("modules = [{item}]\n"),
         ));
     };
-    let body_end = span.end;
-    // Module names cannot contain `]`, so the first one closes the list.
-    let close = key + src[key..body_end].find(']')?;
-    let before = src[..close].trim_end();
-    let (gap, rest) = (&src[before.len()..close], &src[close..]);
-    let comma = if before.ends_with(['[', ',']) {
-        ""
-    } else {
-        ","
+    let eq = key + src[key..].find('=')?;
+    let open = src[eq + 1..].find(|c: char| c != ' ' && c != '\t')? + eq + 1;
+    (src.as_bytes()[open] == b'[').then(|| add_to_list(src, open, &item))?
+}
+
+/// Inserts `item` into the TOML list of strings whose `[` is at `open`, in the
+/// list's own style (inline or one entry per line, trailing comma or not).
+/// Only inserts: existing text, comments included, stays untouched.
+fn add_to_list(src: &str, open: usize, item: &str) -> Option<String> {
+    let b = src.as_bytes();
+    let (mut i, mut last_end, mut multiline) = (open + 1, None, false);
+    let close = loop {
+        match *b.get(i)? {
+            b']' => break i,
+            b'\n' => multiline = true,
+            b'#' => i += src[i..].find('\n').unwrap_or(src.len() - i) - 1,
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while *b.get(i)? != q {
+                    i += if q == b'"' && b[i] == b'\\' { 2 } else { 1 };
+                }
+                last_end = Some(i + 1);
+            }
+            _ => {}
+        }
+        i += 1;
     };
-    if before.ends_with('[') {
-        return Some(format!("{before}{item}{rest}"));
+    let mut out = src.to_string();
+    let Some(end) = last_end else {
+        out.insert_str(open + 1, item);
+        return Some(out);
+    };
+    // The first character after the last entry: `,` means trailing-comma style.
+    let comma = src[end..close]
+        .find(|c: char| c != ' ' && c != '\t')
+        .map_or(close, |n| end + n);
+    let trailing = b[comma] == b',';
+    if !multiline {
+        let (at, text) = if trailing {
+            (comma + 1, format!(" {item},"))
+        } else {
+            (end, format!(", {item}"))
+        };
+        out.insert_str(at, &text);
+        return Some(out);
     }
-    if !gap.contains('\n') {
-        return Some(format!("{before}{comma} {item}{rest}"));
+    // A new line after the last entry's line (or before `]` if it closes there).
+    let line = &src[src[..end].rfind('\n').map_or(0, |n| n + 1)..];
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let at = src[end..]
+        .find('\n')
+        .map_or(close, |n| (end + n).min(close));
+    out.insert_str(
+        at,
+        &format!("\n{indent}{item}{}", if trailing { "," } else { "" }),
+    );
+    if !trailing {
+        out.insert(end, ',');
     }
-    // One entry per line: a new line in the same style and indentation.
-    let last = before.rsplit('\n').next().unwrap_or("");
-    let indent = &last[..last.len() - last.trim_start().len()];
-    let trailing = if comma.is_empty() { "," } else { "" };
-    Some(format!(
-        "{before}{comma}\n{indent}{item}{trailing}{gap}{rest}"
-    ))
+    Some(out)
 }
 
 // ---------------------------------------------------------------- ignore (V8)
@@ -950,6 +987,33 @@ pacman = ["ghostty"]
             out,
             "[profiles.a]\nmodules = [\"a\"]\n\n[profiles.w]\nmodules = [\"w\"]\n\n[modules.a]\nbrew = [\"git\"]\n"
         );
+
+        // comments are never touched; `]` inside a comment is not the end of the list
+        for (src, want) in [
+            (
+                "[profiles.p]\nmodules = [\n  \"a\" # keep\n]\n",
+                "modules = [\n  \"a\", # keep\n  \"x\"\n]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\n  \"a\", # keep\n]\n",
+                "modules = [\n  \"a\", # keep\n  \"x\",\n]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [ # see [docs]\n  \"a\",\n]\n",
+                "modules = [ # see [docs]\n  \"a\",\n  \"x\",\n]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\n  \"a\",\n  \"b\",]\n",
+                "modules = [\n  \"a\",\n  \"b\",\n  \"x\",]\n",
+            ),
+            (
+                "[profiles.p]\nmodules = [\"a\",]\n",
+                "modules = [\"a\", \"x\",]\n",
+            ),
+        ] {
+            let out = add(src).unwrap();
+            assert!(out.ends_with(want), "{src:?} ->\n{out}");
+        }
 
         // not a plain table: nothing written, a hint instead
         let e = add("profiles.p.modules = [\"a\"]\n")
