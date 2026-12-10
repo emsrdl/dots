@@ -102,6 +102,7 @@ fn with_terminal<T>(f: impl FnOnce(&mut Io) -> Result<T>) -> Result<T> {
     let mut err = io::stderr();
     f(&mut Io {
         interactive: ui::stdin_is_tty(),
+        raw: ui::stdin_is_tty(),
         input: &mut input,
         out: &mut out,
         err: &mut err,

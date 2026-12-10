@@ -12,7 +12,7 @@ $ dots
   + ~/.config/zed/keymap.json
   = ~/.config/zed/settings.json
 ✓ Committed 3 files (+12 −4)
-? Push 1 commit to origin/main? [y/N] y
+? Push 1 commit to origin/main? [y]es [N]o [d]iff y
 ✓ Pushed to origin/main
 
 $ dots

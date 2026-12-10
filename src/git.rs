@@ -325,6 +325,23 @@ impl Git {
             .parse()?)
     }
 
+    /// Shows the commits `push` would send (stat + patch) in git's pager.
+    pub fn show_outgoing(&self) -> Result<()> {
+        let range = match self.upstream() {
+            Some(u) => format!("{u}..HEAD"),
+            None => "HEAD".into(),
+        };
+        let st = self
+            .cmd()
+            .args(["log", "--reverse", "--stat", "--patch", &range])
+            .status()
+            .context("running git (is it installed?)")?;
+        if !st.success() {
+            bail!("git log failed");
+        }
+        Ok(())
+    }
+
     /// `--stat` of the last commit (for `-v`).
     pub fn last_commit_stat(&self) -> Result<String> {
         self.read(&["show", "--stat", "--format=", "HEAD"])

@@ -461,28 +461,19 @@ impl<'a> Linker<'a> {
             )?;
             write!(io.err, "{}", ui::indent(&self.diff(it)?))?;
             let question = format!(
-                "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
+                "Keep which? [a]dopt yours [r]estore repo's [s]kip [q]uit {}",
                 ui::dim("(uppercase = all)")
             );
-            let choice = loop {
-                let Some(answer) = io.ask(&question)? else {
-                    bail!("aborted, nothing changed");
-                };
-                let (c, sticky) = match answer.as_str() {
-                    "a" => (Choice::Adopt, false),
-                    "r" => (Choice::Restore, false),
-                    "s" => (Choice::Skip, false),
-                    "A" => (Choice::Adopt, true),
-                    "R" => (Choice::Restore, true),
-                    "S" => (Choice::Skip, true),
-                    "q" | "Q" => bail!("aborted, nothing changed"),
-                    _ => continue,
-                };
-                if sticky {
-                    all = Some(c);
-                }
-                break c;
+            let key = io.choose(&question, "arsARSqQ", None)?;
+            let choice = match key.map(|k| k.to_ascii_lowercase()) {
+                Some('a') => Choice::Adopt,
+                Some('r') => Choice::Restore,
+                Some('s') => Choice::Skip,
+                _ => bail!("aborted, nothing changed"),
             };
+            if key.is_some_and(|k| k.is_ascii_uppercase()) {
+                all = Some(choice);
+            }
             choices.insert(it.rel.clone(), choice);
         }
         Ok(choices)
@@ -808,6 +799,7 @@ mod tests {
             let mut err = Vec::new();
             let mut io = Io {
                 interactive,
+                raw: false,
                 input: &mut inp,
                 out: &mut out,
                 err: &mut err,
@@ -833,6 +825,7 @@ mod tests {
             let mut err = Vec::new();
             let mut io = Io {
                 interactive: false,
+                raw: false,
                 input: &mut inp,
                 out: &mut out,
                 err: &mut err,
