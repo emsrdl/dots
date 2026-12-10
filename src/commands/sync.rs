@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{App, confirm, print_link, print_link_preview};
+use super::{App, print_link, print_link_preview, with_terminal};
 use crate::git::{self, Git};
 use crate::linker::{LinkOpts, OnConflict};
 use crate::ui;
@@ -104,7 +104,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     let go = if a.yes {
         true
     } else if ui::stdin_is_tty() {
-        confirm(&format!("Push {commits} to {target}?"), false)?
+        with_terminal(|io| io.confirm(&format!("Push {commits} to {target}?"), false))?
     } else {
         eprintln!(
             "{}",

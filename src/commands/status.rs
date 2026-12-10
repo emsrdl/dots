@@ -11,7 +11,8 @@ pub fn cmd_status(app: &App) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
     let git = Git::new(&app.repo);
-    let where_ = if git.is_repo() {
+    let is_repo = git.is_repo();
+    let where_ = if is_repo {
         let branch = git.branch().unwrap_or_else(|| "detached".into());
         let sync = match (git.upstream(), git.ahead()?, git.behind()?) {
             (None, _, _) => "no upstream".to_string(),
@@ -43,12 +44,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
         let names: Vec<String> = plan
             .scripts
             .iter()
-            .map(|p| {
-                p.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .map(|s| install::script_name(s, &app.repo))
             .collect();
         row("setup", &names.join(", "));
     }
@@ -63,7 +59,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
         String::new()
     };
     row("links", &format!("{}{hint}", counts.pending()));
-    let git_status = if git.is_repo() {
+    let git_status = if is_repo {
         git.status_short()?
     } else {
         String::new()
@@ -95,6 +91,6 @@ pub fn cmd_status(app: &App) -> Result<()> {
             print!("{}", ui::indent(&git_status));
         }
     }
-    report_plan(&lp, &app.home);
+    report_plan(&lp);
     Ok(())
 }

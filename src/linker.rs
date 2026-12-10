@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -14,7 +14,7 @@ use similar::TextDiff;
 
 use crate::manifest::{Ignore, MODULES_DIR, Manifest, module_dir};
 use crate::state::{self, State};
-use crate::ui::{self, Mark};
+use crate::ui::{self, Io, Mark};
 use crate::util;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -180,15 +180,6 @@ pub struct LinkOpts {
     pub on_conflict: OnConflict,
 }
 
-/// Interactive I/O handle: `interactive` = stdin is a TTY. Results go to
-/// `out`; warnings, conflicts and prompts to `err` (I.output).
-pub struct Io<'a> {
-    pub interactive: bool,
-    pub input: &'a mut dyn BufRead,
-    pub out: &'a mut dyn Write,
-    pub err: &'a mut dyn Write,
-}
-
 pub struct Linker<'a> {
     home: &'a Path,
     repo: &'a Path,
@@ -198,9 +189,7 @@ pub struct Linker<'a> {
     repo_c: PathBuf,
 }
 
-fn tilde(rel: &Path) -> String {
-    format!("~/{}", rel.display())
-}
+use crate::ui::tilde_rel as tilde;
 
 impl<'a> Linker<'a> {
     /// `active`: modules selected by this machine's profiles.
@@ -444,21 +433,15 @@ impl<'a> Linker<'a> {
                 ui::warn(&format!("{} differs from the repo", tilde(&it.rel)))
             )?;
             write!(io.err, "{}", ui::indent(&self.diff(it)?))?;
+            let question = format!(
+                "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
+                ui::dim("(uppercase = all)")
+            );
             let choice = loop {
-                write!(
-                    io.err,
-                    "{} ",
-                    ui::ask(&format!(
-                        "[a]dopt yours  [r]estore repo's  [s]kip  [q]uit  {} ›",
-                        ui::dim("(uppercase = all)")
-                    ))
-                )?;
-                io.err.flush()?;
-                let mut line = String::new();
-                if io.input.read_line(&mut line)? == 0 {
+                let Some(answer) = io.ask(&question)? else {
                     bail!("aborted, nothing changed");
-                }
-                let (c, sticky) = match line.trim() {
+                };
+                let (c, sticky) = match answer.as_str() {
                     "a" => (Choice::Adopt, false),
                     "r" => (Choice::Restore, false),
                     "s" => (Choice::Skip, false),
@@ -778,11 +761,7 @@ impl<'a> Linker<'a> {
                     "nothing changed: possible secrets or large files (add --force to add anyway)"
                 );
             }
-            write!(io.err, "{} ", ui::ask("Add anyway? [y/N]"))?;
-            io.err.flush()?;
-            let mut line = String::new();
-            io.input.read_line(&mut line)?;
-            if !matches!(line.trim(), "y" | "Y" | "yes") {
+            if !io.confirm("Add anyway?", false)? {
                 bail!("aborted, nothing changed");
             }
         }

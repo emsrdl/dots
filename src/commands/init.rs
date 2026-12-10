@@ -1,12 +1,11 @@
 //! `dots init`: set up this machine once.
 
 use std::fs;
-use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use super::{App, confirm, load_manifest, print_link, read_line, repo_dir};
+use super::{App, load_manifest, print_link, repo_dir, with_terminal};
 use crate::config::{self, Config};
 use crate::git::{self, Git};
 use crate::linker::{LinkOpts, OnConflict};
@@ -95,18 +94,20 @@ pub fn cmd_init(
         flag_profiles.to_vec()
     };
     if interactive && flag_profiles.is_empty() {
-        println!(
-            "  {}",
-            ui::dim(&format!("available: {}", m.profile_names()))
-        );
         let q = if profiles.is_empty() {
             "Profiles for this machine ›".to_string()
         } else {
             format!("Profiles: {} · add more? ›", profiles.join(", "))
         };
-        print!("{} ", ui::ask(&q));
-        io::stdout().flush()?;
-        let answer = read_line()?;
+        let answer = with_terminal(|io| {
+            writeln!(
+                io.err,
+                "  {}",
+                ui::dim(&format!("available: {}", m.profile_names()))
+            )?;
+            io.ask(&q)
+        })?
+        .unwrap_or_default();
         if !answer.is_empty() {
             profiles = merge_profiles(profiles, csv(&answer));
             println!(
@@ -125,7 +126,7 @@ pub fn cmd_init(
     let installs = if no_install {
         false
     } else if interactive {
-        confirm("Install packages and run setup scripts?", true)?
+        with_terminal(|io| io.confirm("Install packages and run setup scripts?", true))?
     } else {
         true
     };

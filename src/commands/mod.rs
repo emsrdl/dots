@@ -19,14 +19,15 @@ pub use link::{cmd_link, cmd_unlink};
 pub use status::cmd_status;
 pub use sync::{SyncOpts, cmd_sync};
 
-use std::io::{self, BufRead, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
-use crate::linker::{self, Io, LinkOpts, LinkResult, Linker};
+use crate::linker::{self, LinkOpts, LinkResult, Linker};
 use crate::manifest::{MANIFEST, Manifest, Selection};
+use crate::ui::Io;
 use crate::{ui, util};
 
 /// A machine set up with `dots init`: its config and repo.
@@ -129,7 +130,7 @@ fn select(m: &Manifest, profiles: &[String], home: &Path) -> Result<Selection> {
 }
 
 /// Conflicts and hard errors of a link plan, on stderr.
-fn report_plan(lp: &linker::Plan, home: &Path) {
+fn report_plan(lp: &linker::Plan) {
     for it in lp
         .items
         .iter()
@@ -139,29 +140,13 @@ fn report_plan(lp: &linker::Plan, home: &Path) {
             "{}",
             ui::warn(&format!(
                 "{} differs from the repo; `dots` will ask what to do",
-                ui::tilde(&home.join(&it.rel), home)
+                ui::tilde_rel(&it.rel)
             ))
         );
     }
     for e in &lp.errors {
         eprintln!("{}", ui::fail(e));
     }
-}
-
-fn read_line() -> Result<String> {
-    let mut line = String::new();
-    io::stdin().lock().read_line(&mut line)?;
-    Ok(line.trim().to_string())
-}
-
-fn confirm(question: &str, default_yes: bool) -> Result<bool> {
-    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
-    print!("{} ", ui::ask(&format!("{question} {hint}")));
-    io::stdout().flush()?;
-    Ok(match read_line()?.as_str() {
-        "" => default_yes,
-        a => matches!(a, "y" | "Y" | "yes"),
-    })
 }
 
 fn print_link(res: &LinkResult) {

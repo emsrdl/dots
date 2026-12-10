@@ -356,7 +356,8 @@ fn timing(t: Instant) -> String {
     }
 }
 
-fn script_name(script: &Path, repo: &Path) -> String {
+/// `mac.sh` for `<repo>/setup/mac.sh`.
+pub fn script_name(script: &Path, repo: &Path) -> String {
     script
         .strip_prefix(repo.join(SETUP_DIR))
         .unwrap_or(script)

@@ -1,4 +1,5 @@
-//! `dots check`: is `dots.toml` valid, and would linking work here?
+//! `dots check`: is `dots.toml` valid, which profile uses what, and would
+//! linking work on this machine?
 
 use std::path::Path;
 
@@ -10,8 +11,7 @@ use crate::linker::Linker;
 use crate::manifest::{self, MANIFEST};
 use crate::{state, ui, util};
 
-/// `dots check`: is `dots.toml` valid, which profile uses what, and would
-/// linking work on this machine? Read-only; works before `dots init`.
+/// Read-only; works before `dots init` (then without the linking part).
 pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     let home = util::home()?;
     let cfg = Config::load(&home)?;
@@ -65,7 +65,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     let sel = select(&m, &cfg.profiles, &home)?;
     let st = state::State::load(&home)?;
     let lp = Linker::new(&home, &repo, &m, &sel.modules).plan(&st)?;
-    report_plan(&lp, &home);
+    report_plan(&lp);
     if !lp.errors.is_empty() {
         bail!(
             "linking on this machine would fail: {} (nothing changed)",

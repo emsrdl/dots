@@ -1,10 +1,12 @@
 //! Terminal output (I.output): one line per result, details only on change, `-v` for everything.
 
 use std::env;
-use std::io::IsTerminal;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use anyhow::Result;
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
@@ -102,6 +104,42 @@ pub fn tilde(p: &Path, home: &Path) -> String {
     }
 }
 
+/// `~/<rel>` for a path relative to `$HOME`.
+pub fn tilde_rel(rel: &Path) -> String {
+    format!("~/{}", rel.display())
+}
+
+/// The terminal, injectable for tests: `interactive` = stdin is a TTY.
+/// Results go to `out`; warnings, questions and everything else to `err`.
+pub struct Io<'a> {
+    pub interactive: bool,
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+}
+
+impl Io<'_> {
+    /// `? question` on stderr; the trimmed answer, `None` at end of input.
+    pub fn ask(&mut self, question: &str) -> Result<Option<String>> {
+        write!(self.err, "{} ", ask(question))?;
+        self.err.flush()?;
+        let mut line = String::new();
+        if self.input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(line.trim().to_string()))
+    }
+
+    /// `question [Y/n]` / `[y/N]`; Enter or end of input = the default.
+    pub fn confirm(&mut self, question: &str, default_yes: bool) -> Result<bool> {
+        let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
+        Ok(match self.ask(&format!("{question} {hint}"))?.as_deref() {
+            None | Some("") => default_yes,
+            Some(a) => matches!(a, "y" | "Y" | "yes"),
+        })
+    }
+}
+
 /// Indent every line of a block (tool output, diffs) under a result line.
 pub fn indent(block: &str) -> String {
     block
@@ -170,6 +208,27 @@ mod tests {
         let h = Path::new("/h");
         assert_eq!(tilde(Path::new("/h/.zshrc"), h), "~/.zshrc");
         assert_eq!(tilde(Path::new("/etc/x"), h), "/etc/x");
+    }
+
+    #[test]
+    fn questions_go_to_stderr_with_defaults() {
+        let answer = |input: &str, default_yes: bool| {
+            let (mut inp, mut out, mut err) = (input.as_bytes(), Vec::new(), Vec::new());
+            let mut io = Io {
+                interactive: true,
+                input: &mut inp,
+                out: &mut out,
+                err: &mut err,
+            };
+            let yes = io.confirm("Push?", default_yes).unwrap();
+            assert!(out.is_empty() && String::from_utf8(err).unwrap().contains("Push? "));
+            yes
+        };
+        assert!(answer("y\n", false));
+        assert!(!answer("\n", false));
+        assert!(answer("\n", true));
+        assert!(answer("", true), "end of input = default");
+        assert!(!answer("nope\n", true));
     }
 
     #[test]

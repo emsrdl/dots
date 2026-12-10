@@ -71,7 +71,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Nothing to do → a single line (`✓ Up to date · 57 links`).
 - git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
 - Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
-- Errors and warnings go to stderr; colours only on a TTY and never with `NO_COLOR`.
+- Errors, warnings and questions go to stderr (results to stdout); colours only on a TTY and never with `NO_COLOR`.
 
 ## §V
 - V1: `--dry` / `--dry-run` is strictly read-only across all subcommands — zero filesystem writes, zero git mutations (no pull/commit/push), zero package installs.
