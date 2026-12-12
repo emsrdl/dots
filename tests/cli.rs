@@ -787,11 +787,13 @@ fn orphan_setup_scripts_are_reported() {
             "{args:?}: {out}"
         );
     }
-    // listed but missing: an error before anything runs
+    // listed but missing: a warning, and only that script fails on install
     fs::remove_file(e.repo.join("setup/base.sh")).unwrap();
-    let out = e.fail(&["install", "--dry"]);
+    let out = e.ok(&["status"]);
+    assert!(out.contains("setup script `base` has no file"), "{out}");
+    let out = e.fail(&["install"]);
     assert!(
-        out.contains("setup script `base` has no setup/base.sh"),
+        out.contains("base.sh: missing (create it with `dots new setup base`)"),
         "{out}"
     );
 }
@@ -999,7 +1001,7 @@ fn new_creates_and_lists_in_profile() {
     let before = snapshot(&e.root);
     let out = e.fail(&["new", "configs", "work", "--profile", "full"]);
     assert!(
-        out.contains("already lists `work` under `configs`"),
+        out.contains("Nothing to do: configs/work/ exists and profile full lists it"),
         "{out}"
     );
     let out = e.fail(&["new", "configs", "work"]);
@@ -1010,6 +1012,40 @@ fn new_creates_and_lists_in_profile() {
     let out = e.fail(&["new", "configs", "x", "--profile", "nope"]);
     assert!(out.contains("Unknown profile `nope`"), "{out}");
     assert_eq!(snapshot(&e.root), before);
+}
+
+#[test]
+fn new_creates_what_a_profile_already_lists() {
+    let e = Env::with_repo("[profiles.full]\nconfigs = [\"base\"]\n", &["base"]);
+    put(
+        &e.repo.join("dots.toml"),
+        "[profiles.full]\nconfigs = [\"base\", \"work\"]\npackages = [\"fonts\"]\nsetup = [\"shell\"]\n",
+    );
+    let out = e.fail(&["status"]);
+    assert!(
+        out.contains("create it with `dots new packages fonts`"),
+        "{out}"
+    );
+    for (args, want) in [
+        (
+            &["new", "packages", "fonts"][..],
+            "Created [packages.fonts] (in profile full)",
+        ),
+        (
+            &["new", "configs", "work", "--profile", "full"][..],
+            "Created configs/work/ (in profile full)",
+        ),
+        (
+            &["new", "setup", "shell", "--profile", "full"][..],
+            "Created setup/shell.sh (in profile full)",
+        ),
+    ] {
+        let out = e.ok(args);
+        assert!(out.contains(want), "{args:?}: {out}");
+    }
+    assert!(e.manifest().matches("\"work\"").count() == 1, "listed once");
+    let out = e.ok(&["status"]);
+    assert!(!out.contains("has no"), "{out}");
 }
 
 #[test]

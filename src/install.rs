@@ -508,6 +508,18 @@ pub fn run(
 
     for script in &plan.scripts {
         let name = script_name(script, repo);
+        if !script.is_file() {
+            let stem = name.trim_end_matches(".sh");
+            x.diag(
+                &ui::fail(&format!(
+                    "{}{name}: missing (create it with `dots new setup {stem}`)",
+                    label("setup")
+                )),
+                "",
+            )?;
+            x.failed.push(format!("setup/{name}"));
+            continue;
+        }
         let t = Instant::now();
         // Scripts keep the terminal: they may prompt (chsh, installers).
         let res = x.runner.run(&setup_step(script, repo, env.os), false);

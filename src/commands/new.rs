@@ -16,6 +16,8 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
     manifest::check_name(kind, name)?;
     let toml = app.repo.join(MANIFEST);
     let src = fs::read_to_string(&toml).with_context(|| format!("reading {}", toml.display()))?;
+    // Unchecked: a profile may list `name` before it exists; that is what we repair.
+    let m = Manifest::parse_unchecked(&src)?;
     let (what, exists) = match kind {
         Kind::Configs => {
             let dir = configs_dir(&app.repo, name);
@@ -24,25 +26,27 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
             }
             (format!("{CONFIGS_DIR}/{name}/"), dir.exists())
         }
-        Kind::Packages => (
-            format!("[packages.{name}]"),
-            Manifest::parse(&src)?.packages.contains_key(name),
-        ),
+        Kind::Packages => (format!("[packages.{name}]"), m.packages.contains_key(name)),
         Kind::Setup => (
             format!("{SETUP_DIR}/{name}.sh"),
             setup_path(&app.repo, name).exists(),
         ),
     };
-    let listed_in: Vec<String> = Manifest::parse(&src)?
+    let listed_in: Vec<&str> = m
         .profiles
-        .into_iter()
+        .iter()
         .filter(|(_, p)| kind.listed(p).iter().any(|n| n == name))
-        .map(|(n, _)| n)
+        .map(|(n, _)| n.as_str())
         .collect();
-    if exists && profile.is_none() {
-        bail!(
-            "nothing to do: {what} already exists; list it in a profile with --profile <profile>"
-        );
+    // A profile that already lists it needs no edit.
+    let to_list = profile.filter(|p| !listed_in.contains(p));
+    if exists && to_list.is_none() {
+        match profile {
+            Some(p) => bail!("nothing to do: {what} exists and profile {p} lists it"),
+            None => bail!(
+                "nothing to do: {what} already exists; list it in a profile with --profile <profile>"
+            ),
+        }
     }
 
     // Every edit first (pure), so a bad profile leaves nothing behind.
@@ -50,7 +54,7 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
     if kind == Kind::Packages && !exists {
         out = manifest::add_install(&out, name)?;
     }
-    if let Some(p) = profile {
+    if let Some(p) = to_list {
         out = manifest::list_in_profile(&out, kind, name, p)?;
     }
 
@@ -72,12 +76,12 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
     }
 
     let key = kind.key();
-    match (exists, profile) {
+    match (exists, to_list) {
         (false, Some(p)) => println!(
             "{}",
             ui::done(&format!("Created {what} and added it to profile {p}"))
         ),
-        (true, Some(p)) => println!("{}", ui::done(&format!("Added {what} to profile {p}"))),
+        (_, Some(p)) => println!("{}", ui::done(&format!("Added {what} to profile {p}"))),
         (_, None) if !listed_in.is_empty() => println!(
             "{}",
             ui::done(&format!(

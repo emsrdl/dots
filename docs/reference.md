@@ -57,7 +57,7 @@ check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional: 0 
 apply() { chsh -s "$(command -v fish)"; }
 ```
 
-`check` passes → skip (`already set up`). Otherwise `apply` runs (stops at its first failing command) and `check` must pass after (`applied`). Without `check`, `apply` runs every time. A failing script is reported with the reason; one failure never stops the others. A listed script that doesn't exist is an error; a script no profile lists is reported.
+`check` passes → skip (`already set up`). Otherwise `apply` runs (stops at its first failing command) and `check` must pass after (`applied`). Without `check`, `apply` runs every time. A failing script is reported with the reason; one failure never stops the others. A listed script that doesn't exist is reported and fails on `dots install` (`dots new setup <name>` creates it); a script no profile lists is reported too.
 
 ## Safety
 

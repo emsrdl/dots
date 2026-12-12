@@ -183,6 +183,14 @@ impl When {
 impl Manifest {
     /// Schema-level parse + validation (no filesystem access).
     pub fn parse(src: &str) -> Result<Manifest> {
+        let m = Manifest::parse_unchecked(src)?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    /// Shape only, without cross-references: for `dots new`, which repairs a
+    /// profile that lists something not yet created.
+    pub fn parse_unchecked(src: &str) -> Result<Manifest> {
         let raw: Raw = toml::from_str(src)?;
         let mut profiles = BTreeMap::new();
         for (name, p) in raw.profiles {
@@ -207,19 +215,16 @@ impl Manifest {
             profiles,
             packages: raw.packages,
         };
-        m.validate()?;
         Ok(m)
     }
 
-    /// Parse and validate against the repo's folders (V14).
+    /// Read and validate `<repo>/dots.toml` (V14).
     pub fn load(repo: &Path) -> Result<Manifest> {
         let p = repo.join(MANIFEST);
         let src =
             std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
         let invalid = || format!("invalid {} (format: {DOCS_URL})", p.display());
-        let m = Manifest::parse(&src).with_context(invalid)?;
-        m.validate_repo(repo).with_context(invalid)?;
-        Ok(m)
+        Manifest::parse(&src).with_context(invalid)
     }
 
     fn validate(&self) -> Result<()> {
@@ -236,7 +241,9 @@ impl Manifest {
             }
             for i in &p.packages {
                 if !self.packages.contains_key(i) {
-                    bail!("profile `{name}` lists packages `{i}`, but there is no [packages.{i}]");
+                    bail!(
+                        "profile `{name}` lists packages `{i}`, but there is no [packages.{i}] (create it with `dots new packages {i}`)"
+                    );
                 }
             }
         }
@@ -249,19 +256,13 @@ impl Manifest {
         Ok(())
     }
 
-    /// A missing configs folder is only a link-time warning: git does not track
-    /// empty dirs, so a fresh clone may lack one (§B.3).
-    fn validate_repo(&self, repo: &Path) -> Result<()> {
-        for (name, p) in &self.profiles {
-            for s in &p.setup {
-                if !setup_path(repo, s).is_file() {
-                    bail!(
-                        "profile `{name}`: setup script `{s}` has no {SETUP_DIR}/{s}.sh (create it with `dots new setup {s}`)"
-                    );
-                }
-            }
-        }
-        Ok(())
+    /// Every setup script some profile lists.
+    pub fn all_setup(&self) -> BTreeSet<&str> {
+        self.profiles
+            .values()
+            .flat_map(|p| p.setup.iter())
+            .map(String::as_str)
+            .collect()
     }
 
     /// Every configs name some profile lists.
@@ -363,13 +364,27 @@ impl Manifest {
                 ));
             }
         }
-        for n in setup_scripts(repo)
-            .iter()
-            .filter(|n| !used_setup.contains(n.as_str()))
-        {
-            w.push(format!(
-                "{SETUP_DIR}/{n}.sh is in no profile, so it never runs (add it to a profile's `setup` in {MANIFEST})"
-            ));
+        let wanted = used_setup.iter().filter(|n| {
+            mine.as_ref()
+                .is_none_or(|s| s.setup.iter().any(|m| m == *n))
+        });
+        for n in wanted {
+            if !setup_path(repo, n).is_file() {
+                w.push(format!(
+                    "setup script `{n}` has no file: create `{SETUP_DIR}/{n}.sh` or run `dots new setup {n}`"
+                ));
+            }
+        }
+        for n in setup_scripts(repo) {
+            if !valid_name(&n) {
+                w.push(format!(
+                    "{SETUP_DIR}/{n}.sh can't be listed in a profile: rename it (letters, digits, `-`, `_`)"
+                ));
+            } else if !used_setup.contains(n.as_str()) {
+                w.push(format!(
+                    "{SETUP_DIR}/{n}.sh is in no profile, so it never runs (add it to a profile's `setup` in {MANIFEST})"
+                ));
+            }
         }
         w
     }
@@ -462,7 +477,8 @@ pub fn list_in_profile(src: &str, kind: Kind, name: &str, profile: &str) -> Resu
 
 /// `dots.toml` text with an empty `[packages.<name>]` at the end.
 pub fn add_install(src: &str, name: &str) -> Result<String> {
-    let m = Manifest::parse(src)?;
+    // Unchecked: a profile may already list `name` (the table is what is missing).
+    let m = Manifest::parse_unchecked(src)?;
     check_name(Kind::Packages, name)?;
     if m.packages.contains_key(name) {
         bail!("[packages.{name}] already exists");
@@ -925,20 +941,35 @@ pacman = ["ghostty"]
     }
 
     #[test]
-    fn v14_validates_against_repo_folders() {
+    fn v22_setup_scripts_missing_or_misnamed_are_warnings() {
         let tmp = tempfile::tempdir().unwrap();
         let r = tmp.path();
         std::fs::write(
             r.join(MANIFEST),
-            "[profiles.p]\nconfigs = [\"i\"]\npackages = [\"i\"]\nsetup = [\"i\"]\n[packages.i]\n",
+            "[profiles.p]\nconfigs = [\"i\"]\npackages = [\"i\"]\nsetup = [\"i\"]\n[packages.i]\n\n[profiles.q]\nsetup = [\"other\"]\n",
         )
         .unwrap();
-        let e = format!("{:#}", Manifest::load(r).unwrap_err());
-        assert!(e.contains("setup script `i` has no setup/i.sh"), "{e}");
         std::fs::create_dir_all(r.join("configs/i")).unwrap();
         std::fs::create_dir_all(r.join(SETUP_DIR)).unwrap();
+        std::fs::write(r.join(SETUP_DIR).join("my.script.sh"), "").unwrap();
+        // a missing script never blocks loading, on any machine
+        let m = Manifest::load(r).unwrap();
+        let all = m.lint(r, None).join("\n");
+        assert!(all.contains("setup script `i` has no file"), "{all}");
+        assert!(all.contains("setup script `other` has no file"), "{all}");
+        assert!(all.contains("setup/my.script.sh can't be listed"), "{all}");
+        // this machine only uses `p`: not told about `q`'s script
+        let mine = m.lint(r, Some(&["p".to_string()])).join("\n");
+        assert!(
+            mine.contains("`i` has no file") && !mine.contains("`other`"),
+            "{mine}"
+        );
         std::fs::write(setup_path(r, "i"), "").unwrap();
-        Manifest::load(r).unwrap();
+        assert!(
+            !m.lint(r, Some(&["p".to_string()]))
+                .join("\n")
+                .contains("no file")
+        );
     }
 
     #[test]
