@@ -183,19 +183,20 @@ ignore = ["README.md"]
 [profiles.min]
 when = "always"
 modules = ["base"]
+installs = ["base"]
 
 [profiles.full]
 modules = ["base", "extended"]
-installs = ["tools"]
+installs = ["base", "extended", "tools"]
 
 [profiles.never]
 when = { os = "windows" }
 modules = ["windows"]
 
-[modules.base]
+[installs.base]
 brew = ["git", "fish"]
 
-[modules.extended]
+[installs.extended]
 brew = ["fish", "bat", "cask:zed"]
 
 [installs.tools]
@@ -549,7 +550,18 @@ fn v15_profiles_come_from_config_only() {
 
 // ------------------------------------------------------------------ V16 + V17
 
-const SCRIPTED: &str = "[profiles.full]\nmodules = [\"base\"]\n";
+const SCRIPTED: &str = "[profiles.full]\nmodules = [\"base\"]\nsetup = [\"base\"]\n";
+const UNSCRIPTED: &str = "[profiles.full]\nmodules = [\"base\"]\n";
+
+/// `SCRIPTED` set up with its `setup/base.sh` (a listed script must exist).
+fn scripted() -> Env {
+    let e = Env::new();
+    put(&e.repo.join("dots.toml"), SCRIPTED);
+    marker_script(&e);
+    fs::create_dir_all(e.repo.join("modules/base")).unwrap();
+    e.ok(&["init", "--profile", "full", "--no-install"]);
+    e
+}
 
 fn marker_script(e: &Env) {
     put(
@@ -560,7 +572,7 @@ fn marker_script(e: &Env) {
 
 #[test]
 fn v16_setup_script_runs_in_repo_and_is_idempotent() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let e = scripted();
     marker_script(&e);
     e.set_config(&["full"], true);
     let out = e.ok(&["install"]);
@@ -667,7 +679,7 @@ fn add_module_creates_the_missing_folder_of_a_listed_module() {
 
 #[test]
 fn v21_status_update_hint_uses_daily_cache() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let e = Env::with_repo(UNSCRIPTED, &["base"]);
     let cache = e.home.join(".local/state/dots/update-check");
     e.ok(&["status"]);
     assert!(!cache.exists(), "DOTS_NO_UPDATE_CHECK must skip the check");
@@ -722,7 +734,7 @@ fn completions_cover_commands_flags_and_values() {
 
 #[test]
 fn warnings_go_to_stderr() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let e = Env::with_repo(UNSCRIPTED, &["base"]);
     put(&e.repo.join("setup/bsae.sh"), "apply() { :; }\n");
     let o = e.run(&["status"]);
     let (out, err) = (
@@ -730,7 +742,7 @@ fn warnings_go_to_stderr() {
         String::from_utf8_lossy(&o.stderr),
     );
     assert!(
-        err.contains("bsae.sh never runs") && !out.contains("never runs"),
+        err.contains("bsae.sh is in no profile") && !out.contains("never runs"),
         "{out}{err}"
     );
     assert!(out.contains("profiles"), "{out}");
@@ -738,28 +750,47 @@ fn warnings_go_to_stderr() {
 
 #[test]
 fn orphan_setup_scripts_are_reported() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
+    let e = scripted();
     put(&e.repo.join("setup/base.sh"), "apply() { :; }\n");
     put(&e.repo.join("setup/bsae.sh"), "apply() { :; }\n");
     for args in [&["status"][..], &["install", "--dry"][..]] {
         let out = e.ok(args);
         assert!(
-            out.contains("setup/bsae.sh never runs") && !out.contains("setup/base.sh never runs"),
+            out.contains("setup/bsae.sh is in no profile")
+                && !out.contains("setup/base.sh is in no profile"),
             "{args:?}: {out}"
         );
     }
+    // listed but missing: an error before anything runs
+    fs::remove_file(e.repo.join("setup/base.sh")).unwrap();
+    let out = e.fail(&["install", "--dry"]);
+    assert!(
+        out.contains("setup script `base` has no setup/base.sh"),
+        "{out}"
+    );
 }
 
 #[test]
 fn add_setup_creates_working_template() {
-    let e = Env::with_repo(SCRIPTED, &["base"]);
-    let out = e.fail(&["add", "setup", "nope"]);
-    assert!(out.contains("known: base"), "{out}");
-    e.ok(&["add", "setup", "base"]);
+    let e = Env::with_repo(UNSCRIPTED, &["base"]);
+    // unknown profile: nothing is created
+    e.fail(&["add", "setup", "base", "--profile", "nope"]);
+    assert!(!e.repo.join("setup/base.sh").exists());
+
+    let out = e.ok(&["add", "setup", "base", "--profile", "full"]);
+    assert!(out.contains("added it to profile full"), "{out}");
     assert!(e.repo.join("setup/base.sh").is_file());
     e.fail(&["add", "setup", "base"]);
     let out = e.ok(&["install"]);
     assert!(out.contains("applied"), "{out}");
+
+    // without --profile: created, with a hint, and it would never run
+    let out = e.ok(&["add", "setup", "loose"]);
+    assert!(out.contains("to a profile's `setup`"), "{out}");
+    assert!(
+        e.ok(&["status"])
+            .contains("setup/loose.sh is in no profile")
+    );
 }
 
 #[test]
@@ -1102,7 +1133,7 @@ fn init_infers_manifest_for_existing_dir() {
 #[test]
 fn init_conflict_hint_is_actionable() {
     let e = Env::new();
-    put(&e.repo.join("dots.toml"), SCRIPTED);
+    put(&e.repo.join("dots.toml"), UNSCRIPTED);
     put(&e.repo.join("modules/base/.gitconfig"), "repo\n");
     put(&e.home.join(".gitconfig"), "from gh auth login\n");
     let out = e.fail(&["init", "--no-install"]);
@@ -1119,7 +1150,7 @@ fn init_conflict_hint_is_actionable() {
     assert!(e.config_path().exists());
 
     let e = Env::new();
-    put(&e.repo.join("dots.toml"), SCRIPTED);
+    put(&e.repo.join("dots.toml"), UNSCRIPTED);
     put(&e.repo.join("modules/base/.gitconfig"), "repo\n");
     put(&e.home.join(".gitconfig"), "from gh auth login\n");
     e.ok(&[

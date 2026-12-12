@@ -1,6 +1,7 @@
 [profiles.base]
 when = "always"
 modules = ["base"]
+setup = ["base"]
 
 [profiles.debian]
 when = { os = "linux", has_cmd = "apt-get" }

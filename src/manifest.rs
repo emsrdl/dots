@@ -1,4 +1,5 @@
-//! `dots.toml`: profiles select modules (config folders) and installs (packages only).
+//! `dots.toml`: profiles select modules (config folders), installs (package
+//! bundles) and setup scripts. Only profiles combine them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -18,6 +19,24 @@ pub const MODULES_DIR: &str = "modules";
 pub fn module_dir(repo: &Path, name: &str) -> std::path::PathBuf {
     repo.join(MODULES_DIR).join(name)
 }
+
+/// Setup script `name`: `<repo>/setup/<name>.sh`.
+pub fn setup_path(repo: &Path, name: &str) -> std::path::PathBuf {
+    repo.join(SETUP_DIR).join(format!("{name}.sh"))
+}
+
+/// Names of the `setup/*.sh` scripts, sorted.
+fn setup_scripts(repo: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(repo.join(SETUP_DIR))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".sh").map(str::to_string))
+        .collect();
+    v.sort();
+    v
+}
 const BUILTIN_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +50,7 @@ pub struct Profile {
     pub when: Option<When>,
     pub modules: Vec<String>,
     pub installs: Vec<String>,
+    pub setup: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
@@ -50,7 +70,6 @@ pub struct Packages {
 pub struct Manifest {
     pub ignore: Vec<String>,
     pub profiles: BTreeMap<String, Profile>,
-    pub modules: BTreeMap<String, Packages>,
     pub installs: BTreeMap<String, Packages>,
 }
 
@@ -59,6 +78,7 @@ pub struct Manifest {
 pub struct Selection {
     pub modules: Vec<String>,
     pub installs: Vec<String>,
+    pub setup: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -68,8 +88,8 @@ struct Raw {
     ignore: Vec<String>,
     #[serde(default)]
     profiles: BTreeMap<String, RawProfile>,
-    #[serde(default)]
-    modules: BTreeMap<String, Packages>,
+    /// Old schema (packages per module); only read to explain the migration.
+    modules: Option<toml::Table>,
     #[serde(default)]
     installs: BTreeMap<String, Packages>,
 }
@@ -82,6 +102,8 @@ struct RawProfile {
     modules: Vec<String>,
     #[serde(default)]
     installs: Vec<String>,
+    #[serde(default)]
+    setup: Vec<String>,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -162,6 +184,14 @@ impl Manifest {
     /// Schema-level parse + validation (no filesystem access).
     pub fn parse(src: &str) -> Result<Manifest> {
         let raw: Raw = toml::from_str(src)?;
+        if let Some(old) = raw.modules {
+            let names: Vec<&str> = old.keys().map(String::as_str).collect();
+            bail!(
+                "[modules.*] tables are gone ({}): move their packages into [installs.<name>] \
+                 and list that install in the profile; list setup scripts under the profile's `setup`",
+                names.join(", ")
+            );
+        }
         let mut profiles = BTreeMap::new();
         for (name, p) in raw.profiles {
             let when = p
@@ -176,13 +206,13 @@ impl Manifest {
                     when,
                     modules: p.modules,
                     installs: p.installs,
+                    setup: p.setup,
                 },
             );
         }
         let m = Manifest {
             ignore: raw.ignore,
             profiles,
-            modules: raw.modules,
             installs: raw.installs,
         };
         m.validate()?;
@@ -201,23 +231,15 @@ impl Manifest {
     }
 
     fn validate(&self) -> Result<()> {
-        let names = self
-            .profiles
-            .keys()
-            .chain(self.modules.keys())
-            .chain(self.installs.keys());
-        for n in names {
+        for n in self.profiles.keys().chain(self.installs.keys()) {
             if !valid_name(n) {
                 bail!("invalid name `{n}` (use letters, digits, `-`, `_`)");
             }
         }
         for (name, p) in &self.profiles {
-            for m in &p.modules {
-                if !valid_name(m) {
-                    bail!("profile `{name}`: invalid module name `{m}`");
-                }
-                if self.installs.contains_key(m) {
-                    bail!("profile `{name}`: `{m}` is an install; list it under `installs`");
+            for (kind, list) in [("module", &p.modules), ("setup script", &p.setup)] {
+                if let Some(bad) = list.iter().find(|n| !valid_name(n)) {
+                    bail!("profile `{name}`: invalid {kind} name `{bad}`");
                 }
             }
             for i in &p.installs {
@@ -226,12 +248,7 @@ impl Manifest {
                 }
             }
         }
-        for n in self.modules.keys() {
-            if self.installs.contains_key(n) {
-                bail!("`{n}` is declared as both a module and an install");
-            }
-        }
-        for (n, pk) in self.modules.iter().chain(&self.installs) {
+        for (n, pk) in &self.installs {
             if pk.brew.iter().any(|b| b.strip_prefix("cask:") == Some("")) {
                 bail!("`{n}`: empty `cask:` entry");
             }
@@ -257,22 +274,23 @@ impl Manifest {
                 );
             }
         }
-        for i in self.installs.keys() {
-            if module_dir(repo, i).exists() {
-                bail!(
-                    "install `{i}` must not have a folder `{MODULES_DIR}/{i}/`; use [modules.{i}] for config folders"
-                );
+        for (name, p) in &self.profiles {
+            for s in &p.setup {
+                if !setup_path(repo, s).is_file() {
+                    bail!(
+                        "profile `{name}`: setup script `{s}` has no {SETUP_DIR}/{s}.sh (create it with `dots add setup {s}`)"
+                    );
+                }
             }
         }
         Ok(())
     }
 
-    /// Every module referenced by a profile or declared with packages.
+    /// Every module some profile lists.
     pub fn all_modules(&self) -> BTreeSet<&str> {
         self.profiles
             .values()
             .flat_map(|p| p.modules.iter())
-            .chain(self.modules.keys())
             .map(String::as_str)
             .collect()
     }
@@ -295,14 +313,15 @@ impl Manifest {
                     self.profile_names()
                 )
             })?;
-            for m in &p.modules {
-                if !s.modules.contains(m) {
-                    s.modules.push(m.clone());
-                }
-            }
-            for i in &p.installs {
-                if !s.installs.contains(i) {
-                    s.installs.push(i.clone());
+            for (dst, src) in [
+                (&mut s.modules, &p.modules),
+                (&mut s.installs, &p.installs),
+                (&mut s.setup, &p.setup),
+            ] {
+                for n in src {
+                    if !dst.contains(n) {
+                        dst.push(n.clone());
+                    }
                 }
             }
         }
@@ -318,12 +337,8 @@ impl Manifest {
             .collect()
     }
 
-    pub fn packages(&self, unit: &str) -> Option<&Packages> {
-        self.modules.get(unit).or_else(|| self.installs.get(unit))
-    }
-
-    /// Repo warnings (V22): modules/installs no profile uses, profile modules
-    /// without a folder, setup scripts that never run. Errors are `load`'s job.
+    /// Repo warnings (V22): modules, installs and setup scripts no profile
+    /// uses, profile modules without a folder. Errors are `load`'s job.
     /// `machine`: this machine's profiles; then only its modules are checked
     /// for a folder (`None`: every profile, for `check` and `init`).
     pub fn lint(&self, repo: &Path, machine: Option<&[String]>) -> Vec<String> {
@@ -334,17 +349,17 @@ impl Manifest {
                 .map(String::as_str)
                 .collect()
         };
-        let (used_modules, used_installs) =
-            (in_profiles(|p| &p.modules), in_profiles(|p| &p.installs));
+        let (used_modules, used_installs, used_setup) = (
+            in_profiles(|p| &p.modules),
+            in_profiles(|p| &p.installs),
+            in_profiles(|p| &p.setup),
+        );
         let folders = subdirs(&repo.join(MODULES_DIR));
         let mut w = Vec::new();
-        let unused: BTreeSet<&str> = folders
+        for n in folders
             .iter()
-            .map(String::as_str)
-            .chain(self.modules.keys().map(String::as_str))
-            .filter(|n| !used_modules.contains(n))
-            .collect();
-        for n in unused {
+            .filter(|n| !used_modules.contains(n.as_str()))
+        {
             w.push(format!(
                 "module `{n}` is in no profile, so it is never used (add it to a profile in {MANIFEST})"
             ));
@@ -370,31 +385,15 @@ impl Manifest {
                 ));
             }
         }
-        for s in self.orphan_scripts(repo) {
+        for n in setup_scripts(repo)
+            .iter()
+            .filter(|n| !used_setup.contains(n.as_str()))
+        {
             w.push(format!(
-                "{s} never runs: no module or install has that name"
+                "{SETUP_DIR}/{n}.sh is in no profile, so it never runs (add it to a profile's `setup` in {MANIFEST})"
             ));
         }
         w
-    }
-
-    /// `setup/*.sh` files whose name is neither a module nor an install
-    /// (usually a typo in the file name).
-    fn orphan_scripts(&self, repo: &Path) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(repo.join(SETUP_DIR))
-            .into_iter()
-            .flatten()
-            .filter_map(|e| e.ok())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.strip_suffix(".sh").is_some_and(|u| !self.is_unit(u)))
-            .map(|n| format!("{SETUP_DIR}/{n}"))
-            .collect();
-        v.sort();
-        v
-    }
-
-    pub fn is_unit(&self, name: &str) -> bool {
-        self.all_modules().contains(name) || self.installs.contains_key(name)
     }
 
     fn ignore_set(&self) -> Result<Ignore> {
@@ -419,9 +418,6 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
     if !valid_name(module) {
         bail!("invalid module name `{module}` (use letters, digits, `-`, `_`)");
     }
-    if m.installs.contains_key(module) {
-        bail!("`{module}` is already an install");
-    }
     let mut want = m.clone();
     let (out, p) = match profile {
         Some(p) => {
@@ -432,7 +428,7 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
                 bail!("profile `{p}` already has module `{module}`");
             }
             prof.modules.push(module.into());
-            (append_to_profile(src, p, module), p)
+            (append_to_profile(src, p, "modules", module), p)
         }
         None => {
             if m.profiles.contains_key(module) {
@@ -453,6 +449,32 @@ pub fn add_module_to(src: &str, module: &str, profile: Option<&str>) -> Result<S
         Some(out) if Manifest::parse(&out).ok().as_ref() == Some(&want) => Ok(out),
         _ => bail!(
             "could not edit {MANIFEST} automatically; add \"{module}\" to the modules of [profiles.{p}] by hand"
+        ),
+    }
+}
+
+/// `dots.toml` text with setup script `name` appended to `profile`'s `setup`;
+/// verified by re-parsing like [`add_module_to`].
+pub fn add_setup_to(src: &str, name: &str, profile: &str) -> Result<String> {
+    let m = Manifest::parse(src)?;
+    if !valid_name(name) {
+        bail!("invalid setup script name `{name}` (use letters, digits, `-`, `_`)");
+    }
+    let mut want = m.clone();
+    let prof = want.profiles.get_mut(profile).with_context(|| {
+        format!(
+            "unknown profile `{profile}`; available: {}",
+            m.profile_names()
+        )
+    })?;
+    if prof.setup.iter().any(|x| x == name) {
+        bail!("profile `{profile}` already runs setup `{name}`");
+    }
+    prof.setup.push(name.into());
+    match append_to_profile(src, profile, "setup", name) {
+        Some(out) if Manifest::parse(&out).ok().as_ref() == Some(&want) => Ok(out),
+        _ => bail!(
+            "could not edit {MANIFEST} automatically; add \"{name}\" to the setup of [profiles.{profile}] by hand"
         ),
     }
 }
@@ -525,17 +547,17 @@ fn insert_profile(src: &str, block: &str) -> String {
     }
 }
 
-/// `src` with `module` appended to the `modules` list of `[profiles.<p>]`
-/// (the key is added after its last entry if missing). `None` if the profile
-/// is not a plain table.
-fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
+/// `src` with `name` appended to the `key` list (`modules`, `setup`) of
+/// `[profiles.<p>]` (the key is added after its last entry if missing). `None`
+/// if the profile is not a plain table.
+fn append_to_profile(src: &str, p: &str, key_name: &str, name: &str) -> Option<String> {
     let span = last_table(src, |k| k == ["profiles", p])?;
     let mut key = None;
     let mut at = span.header_end;
     for line in src[span.header_end..span.end].split_inclusive('\n') {
         if line
             .trim_start()
-            .strip_prefix("modules")
+            .strip_prefix(key_name)
             .is_some_and(|r| r.trim_start().starts_with('='))
         {
             key = Some(at);
@@ -543,12 +565,12 @@ fn append_to_profile(src: &str, p: &str, module: &str) -> Option<String> {
         }
         at += line.len();
     }
-    let item = format!("\"{module}\"");
+    let item = format!("\"{name}\"");
     let Some(key) = key else {
         return Some(insert_lines(
             src,
             span.last_entry_end,
-            &format!("modules = [{item}]\n"),
+            &format!("{key_name} = [{item}]\n"),
         ));
     };
     let eq = key + src[key..].find('=')?;
@@ -768,21 +790,26 @@ modules = ["base"]
 [profiles.mac]
 when = { os = "macos" }
 modules = ["mac"]
+installs = ["mac"]
+setup = ["mac"]
 
 [profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
 modules = ["linux", "linux-arch"]
+installs = ["linux-arch"]
+setup = ["linux"]
 
 [profiles.full]
 modules = ["extended"]
 
 [profiles.desktop]
 installs = ["hyprland"]
+setup = ["linux", "hyprland"]
 
-[modules.mac]
+[installs.mac]
 brew = ["git", "cask:ghostty"]
 
-[modules.linux-arch]
+[installs.linux-arch]
 pacman = ["git"]
 mise = ["carapace"]
 
@@ -803,21 +830,24 @@ pacman = ["ghostty"]
         }
         std::fs::create_dir_all(r.join(SETUP_DIR)).unwrap();
         std::fs::write(r.join(SETUP_DIR).join("bsae.sh"), "").unwrap();
+        std::fs::write(r.join(SETUP_DIR).join("base.sh"), "").unwrap();
         let m = Manifest::parse(
-            "[profiles.p]\nmodules = [\"base\", \"gone\"]\ninstalls = [\"x\"]\n\n[modules.pkgs]\nbrew = [\"git\"]\n\n[installs.x]\n[installs.idle]\n",
+            "[profiles.p]\nmodules = [\"base\", \"gone\"]\ninstalls = [\"x\"]\nsetup = [\"base\"]\n\n[installs.x]\n[installs.idle]\n",
         )
         .unwrap();
         let w = m.lint(r, None).join("\n");
         for needle in [
             "module `parked` is in no profile",
-            "module `pkgs` is in no profile",
             "install `idle` is in no profile",
             "module `gone` has no folder",
-            "setup/bsae.sh never runs",
+            "setup/bsae.sh is in no profile",
         ] {
             assert!(w.contains(needle), "{needle}:\n{w}");
         }
-        assert!(!w.contains("`base`") && !w.contains("install `x`"), "{w}");
+        assert!(
+            !w.contains("`base`") && !w.contains("install `x`") && !w.contains("base.sh"),
+            "{w}"
+        );
         // a machine whose profiles do not list `gone` is not told about its folder
         let m2 = Manifest::parse(
             "[profiles.p]\nmodules = [\"base\"]\n\n[profiles.mac]\nmodules = [\"gone\"]\n",
@@ -844,7 +874,8 @@ pacman = ["ghostty"]
         assert_eq!(m.profiles.len(), 5);
         assert_eq!(m.profiles["base"].when, Some(When::Always));
         assert_eq!(m.profiles["full"].when, None);
-        assert_eq!(m.modules["mac"].brew, vec!["git", "cask:ghostty"]);
+        assert_eq!(m.installs["mac"].brew, vec!["git", "cask:ghostty"]);
+        assert_eq!(m.profiles["desktop"].setup, vec!["linux", "hyprland"]);
         assert_eq!(m.installs["hyprland"].pacman, vec!["ghostty"]);
         assert_eq!(
             m.all_modules().into_iter().collect::<Vec<_>>(),
@@ -864,7 +895,8 @@ pacman = ["ghostty"]
             names(&s.modules),
             vec!["linux", "linux-arch", "base", "extended"]
         );
-        assert_eq!(names(&s.installs), vec!["hyprland"]);
+        assert_eq!(names(&s.installs), vec!["linux-arch", "hyprland"]);
+        assert_eq!(names(&s.setup), vec!["linux", "hyprland"]);
         let e = m.select(&["ful".into()]).unwrap_err().to_string();
         assert!(
             e.contains("unknown profile `ful`") && e.contains("full"),
@@ -890,14 +922,24 @@ pacman = ["ghostty"]
             "[profiles.x]\nmodulez = [\"a\"]",
             "[profiles.x]\ninstalls = [\"nope\"]",
             "[profiles.x]\nmodules = [\"../up\"]",
-            "[profiles.x]\nmodules = [\"h\"]\n[installs.h]",
-            "[modules.a]\n[installs.a]",
-            "[modules.a]\ncask = [\"x\"]",
-            "[modules.a]\nbrew = [\"cask:\"]",
+            "[profiles.x]\nsetup = [\"../up\"]",
+            "[installs.a]\ncask = [\"x\"]",
+            "[installs.a]\nbrew = [\"cask:\"]",
             "ignore = [\"[\"]",
         ] {
             assert!(Manifest::parse(bad).is_err(), "accepted: {bad}");
         }
+        // old schema: packages per module → explained, not a generic error
+        let e = Manifest::parse("[modules.mac]\nbrew = [\"git\"]")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("[modules.*] tables are gone (mac)"), "{e}");
+        // one name for a module, an install and a setup script
+        let m = Manifest::parse(
+            "[profiles.mac]\nmodules = [\"mac\"]\ninstalls = [\"mac\"]\nsetup = [\"mac\"]\n[installs.mac]\n",
+        )
+        .unwrap();
+        assert_eq!(m.profiles["mac"].setup, vec!["mac"]);
     }
 
     #[test]
@@ -906,13 +948,15 @@ pacman = ["ghostty"]
         let r = tmp.path();
         std::fs::write(
             r.join(MANIFEST),
-            "[profiles.p]\nmodules = [\"a\"]\ninstalls = [\"i\"]\n[installs.i]\n",
+            "[profiles.p]\nmodules = [\"i\"]\ninstalls = [\"i\"]\nsetup = [\"i\"]\n[installs.i]\n",
         )
         .unwrap();
-        Manifest::load(r).unwrap();
-        std::fs::create_dir_all(r.join("modules/i")).unwrap();
         let e = format!("{:#}", Manifest::load(r).unwrap_err());
-        assert!(e.contains("must not have a folder"), "{e}");
+        assert!(e.contains("setup script `i` has no setup/i.sh"), "{e}");
+        std::fs::create_dir_all(r.join("modules/i")).unwrap();
+        std::fs::create_dir_all(r.join(SETUP_DIR)).unwrap();
+        std::fs::write(setup_path(r, "i"), "").unwrap();
+        Manifest::load(r).unwrap();
     }
 
     #[test]
@@ -932,7 +976,7 @@ pacman = ["ghostty"]
 
     #[test]
     fn add_module_keeps_comments_and_validates() {
-        let src = "# my dotfiles\n[profiles.mac]\nwhen = { os = \"macos\" }\nmodules = [\"mac\"] # mine\n\n[modules.mac]\nbrew = [\"git\"]\n\n[installs.tools]\n";
+        let src = "# my dotfiles\n[profiles.mac]\nwhen = { os = \"macos\" }\nmodules = [\"mac\"] # mine\n\n[installs.mac]\nbrew = [\"git\"]\n\n[installs.tools]\n";
         let out = add_module_to(src, "work", Some("mac")).unwrap();
         assert!(out.starts_with("# my dotfiles\n"), "{out}");
         assert!(
@@ -963,10 +1007,32 @@ pacman = ["ghostty"]
             ("mac", Some("mac"), "already has module"),
             ("work", Some("nope"), "unknown profile `nope`"),
             ("mac", None, "profile `mac` already exists"),
-            ("tools", None, "already an install"),
             ("a b", None, "invalid module name"),
         ] {
             let e = add_module_to(src, name, prof).unwrap_err().to_string();
+            assert!(e.contains(needle), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn add_setup_appends_to_profile() {
+        let src = "[profiles.mac]\nmodules = [\"mac\"] # mine\n\n[installs.tools]\n";
+        let out = add_setup_to(src, "mac", "mac").unwrap();
+        assert!(
+            out.contains("modules = [\"mac\"] # mine\nsetup = [\"mac\"]\n"),
+            "{out}"
+        );
+        let out = add_setup_to(&out, "fonts", "mac").unwrap();
+        assert_eq!(
+            Manifest::parse(&out).unwrap().profiles["mac"].setup,
+            vec!["mac", "fonts"]
+        );
+        for (name, prof, needle) in [
+            ("fonts", "mac", "already runs setup `fonts`"),
+            ("x", "nope", "unknown profile `nope`"),
+            ("a b", "mac", "invalid setup script name"),
+        ] {
+            let e = add_setup_to(&out, name, prof).unwrap_err().to_string();
             assert!(e.contains(needle), "{name}: {e}");
         }
     }
@@ -1002,19 +1068,19 @@ pacman = ["ghostty"]
             assert!(out.ends_with(want) || out == want, "{src:?} ->\n{out}");
         }
         // a comment after the last profile (e.g. a section divider) stays below the new profile
-        let src = "[profiles.a]\nmodules = [\"a\"]\n\n# --- MODULES ---\n\n[modules.a]\n";
+        let src = "[profiles.a]\nmodules = [\"a\"]\n\n# --- INSTALLS ---\n\n[installs.a]\n";
         let out = add_module_to(src, "w", None).unwrap();
         assert!(
-            out.contains("[profiles.w]\nmodules = [\"w\"]\n\n# --- MODULES ---\n\n[modules.a]"),
+            out.contains("[profiles.w]\nmodules = [\"w\"]\n\n# --- INSTALLS ---\n\n[installs.a]"),
             "{out}"
         );
 
         // a new profile goes after the existing ones, before other tables
-        let src = "[profiles.a]\nmodules = [\"a\"]\n\n[modules.a]\nbrew = [\"git\"]\n";
+        let src = "[profiles.a]\nmodules = [\"a\"]\n\n[installs.a]\nbrew = [\"git\"]\n";
         let out = add_module_to(src, "w", None).unwrap();
         assert_eq!(
             out,
-            "[profiles.a]\nmodules = [\"a\"]\n\n[profiles.w]\nmodules = [\"w\"]\n\n[modules.a]\nbrew = [\"git\"]\n"
+            "[profiles.a]\nmodules = [\"a\"]\n\n[profiles.w]\nmodules = [\"w\"]\n\n[installs.a]\nbrew = [\"git\"]\n"
         );
 
         // comments are never touched; `]` inside a comment is not the end of the list

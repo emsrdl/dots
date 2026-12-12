@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{App, with_terminal};
 use crate::install;
-use crate::manifest::{self, MANIFEST, MODULES_DIR, Manifest, SETUP_DIR, module_dir};
+use crate::manifest::{self, MANIFEST, MODULES_DIR, Manifest, SETUP_DIR, module_dir, setup_path};
 use crate::{ui, util};
 
 pub fn cmd_add_config(app: &App, path: &Path, module: &str, force: bool) -> Result<()> {
@@ -18,23 +18,43 @@ pub fn cmd_add_config(app: &App, path: &Path, module: &str, force: bool) -> Resu
     with_terminal(|io| app.linker(&m, &sel).add(&abs, module, force, io))
 }
 
-pub fn cmd_add_setup(app: &App, name: &str) -> Result<()> {
-    let m = app.manifest()?;
-    if !m.is_unit(name) {
-        let mut known: Vec<&str> = m.all_modules().into_iter().collect();
-        known.extend(m.installs.keys().map(String::as_str));
-        bail!(
-            "`{name}` is neither a module nor an install in {MANIFEST} (known: {})",
-            known.join(", ")
-        );
-    }
-    let path = app.repo.join(SETUP_DIR).join(format!("{name}.sh"));
+pub fn cmd_add_setup(app: &App, name: &str, profile: Option<&str>) -> Result<()> {
+    let path = setup_path(&app.repo, name);
     if path.exists() {
         bail!("{} already exists", path.display());
     }
+    let toml = app.repo.join(MANIFEST);
+    // Edit first (pure), so a bad profile leaves nothing behind.
+    let edited = match profile {
+        Some(p) => {
+            let src =
+                fs::read_to_string(&toml).with_context(|| format!("reading {}", toml.display()))?;
+            Some(manifest::add_setup_to(&src, name, p)?)
+        }
+        None => None,
+    };
     fs::create_dir_all(path.parent().unwrap())?;
     fs::write(&path, install::SETUP_TEMPLATE)?;
-    println!("{}", ui::done(&format!("Created {SETUP_DIR}/{name}.sh")));
+    match (edited, profile) {
+        (Some(out), Some(p)) => {
+            util::write_atomic(&toml, out.as_bytes())?;
+            println!(
+                "{}",
+                ui::done(&format!(
+                    "Created {SETUP_DIR}/{name}.sh and added it to profile {p}"
+                ))
+            );
+        }
+        _ => {
+            println!("{}", ui::done(&format!("Created {SETUP_DIR}/{name}.sh")));
+            println!(
+                "  {}",
+                ui::dim(&format!(
+                    "next: add \"{name}\" to a profile's `setup` in {MANIFEST}"
+                ))
+            );
+        }
+    }
     Ok(())
 }
 

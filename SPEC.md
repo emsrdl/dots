@@ -2,7 +2,7 @@
 
 ## §G
 
-Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (packages, setup scripts), atomic-write conflict healing, and 1-command git sync.
+Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots.toml` profiles → modules (config folders) + installs (package bundles) + setup (scripts), atomic-write conflict healing, and 1-command git sync.
 
 ## §C
 
@@ -26,18 +26,18 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 ### I.manifest (`<repo>/dots.toml`)
 
 - `ignore?: [str]` — extra globs (matched against full relative path or any component); built-in always: `.git`, `.gitkeep`, `.DS_Store`.
-- `[profiles.<name>]`: `when?: "always" | { os?: str|[str], has_cmd?: str|[str] }`, `modules?: [str]`, `installs?: [str]`. `when` only pre-selects profiles during `dots init`.
+- `[profiles.<name>]`: `when?: "always" | { os?: str|[str], has_cmd?: str|[str] }`, `modules?: [str]`, `installs?: [str]`, `setup?: [str]`. `when` only pre-selects profiles during `dots init`. Profiles are the only place that combines units.
 - Modules live in `<repo>/modules/<name>/`; nothing outside `modules/` is ever linked.
-- `[modules.<name>]` (optional; folder `modules/<name>/` is the module): `brew?`, `pacman?`, `apt?`, `mise?: [str]`. `brew` entry `cask:<x>` = cask `<x>`.
+- A module is only its folder `modules/<name>/`; there is no `[modules.<name>]` table (old schema → V14 error with migration hint).
 - `schema.json` (repo root, JSON Schema draft-07) mirrors this shape for editors; generated manifests start with `#:schema https://raw.githubusercontent.com/emsrdl/dots/main/schema.json`. Change both together.
-- `[installs.<name>]`: same package keys; no folder.
-- Names: `[A-Za-z0-9_-]+`; a name is either a module or an install, never both.
+- `[installs.<name>]`: package bundle, `brew?`, `pacman?`, `apt?`, `mise?: [str]`. `brew` entry `cask:<x>` = cask `<x>`. No folder, no script.
+- Names: `[A-Za-z0-9_-]+`, unique per kind; the same name may be a module, an install and a setup script (the profile key says which).
 
-### I.setup (`<repo>/setup/<name>.sh`, optional per module/install)
+### I.setup (`<repo>/setup/<name>.sh`, selected by profile `setup`)
 
 - Bash, defines `apply()` (required) and `check()` (optional, exit 0 = already set up). Sourced with `cwd = <repo>`, env `DOTS_REPO`, `DOTS_OS`, inherited stdio.
 - Template via `dots add setup <name>`.
-- A `setup/*.sh` whose name is neither a module nor an install is reported by `dots status` and `dots install` (it would never run).
+- A `setup/*.sh` that no profile lists is a V22 warning (it would never run).
 
 ### I.config (`~/.config/dots/config.toml`, per machine)
 
@@ -60,14 +60,14 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
   3. Repo dir absent → greenfield: `git init -b main`, `modules/base/`, `dots.toml`, `README.md`.
   4. Repo dir without `dots.toml` → modules from `modules/*`, or else top-level folders that mirror `$HOME` (V23; minus `scripts`, `assets`, `docs`, `setup`, hidden) moved into `modules/` (`git mv`); write inferred `dots.toml` (one profile per module) and stop for review; no module folders → error explaining the layout, nothing written.
   5. Otherwise: suggest profiles (`--profile` or matching `when`); interactively (unless `-y`/non-TTY) typed profiles are added to the suggestions (duplicates ignored), never replace them; empty selection → error; ask installs (unless `--no-install`), write config, link, install if `installs`.
-- `dots install [--dry|--dry-run]` — packages of active modules + installs, then their setup scripts.
+- `dots install [--dry|--dry-run]` — packages of active installs, then active setup scripts (profile order, deduped).
 - `dots link [--dry|--dry-run] [--on-conflict …]` — reconcile symlinks only (no git, no commit).
 - `dots status [-v|--verbose]` — read-only overview: config path, repo, OS, profiles, mode, active modules/installs, setup scripts, link counts, git status, available update (V21); `-v` adds the config path, every link (pending first) and the uncommitted files.
 - `dots add config <path> -m|--module <name> [--force]` — move existing file/dir under `$HOME` into `<repo>/modules/<module>/<rel>`, create atomic symlink(s), update `state.toml`. Module must be active on this machine. Machine-local overrides (`local.*`, `*.local`) are left out when adding a folder and refused as a single file without `--force`. Warns + confirms (or requires `--force` non-interactively) on files > 1 MB or secret/cache patterns (`.env*`, `hosts.yml`, `*.db`, `*.sqlite`, `id_rsa*`, `id_ed25519*`, `cache/`).
-- `dots add setup <name>` — create `setup/<name>.sh` template for a declared module/install; refuses if it exists.
+- `dots add setup <name> [--profile <p>]` — create `setup/<name>.sh` template (refuses if it exists); `--profile` appends `<name>` to that profile's `setup` (same text edit + re-parse check as `add module`), else a hint to list it.
 - `dots add module <name> [--profile <p>]` — create `<repo>/modules/<name>/.gitkeep` (if the folder is missing) and append `<name>` to profile `<p>`'s `modules`; without `--profile` create `[profiles.<name>]` (no `when`); a module already listed in a profile but without folder only gets its folder. `dots.toml` is edited as text (comments/layout kept); the edit only counts if the result parses to exactly the old manifest plus the module, otherwise nothing is written and dots says what to add by hand. Atomic write.
 - `dots unlink [--dry|--dry-run] [--copy]` — remove the links dots created (tracked in `state.toml`) and prune empty parent dirs, clear `state.toml`. `--copy` replaces each link with a regular copy of its repo file instead.
-- `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list profiles under column heads (`active` ● once set up, `profile`, `uses`, `when`), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
+- `dots check` — read-only, works without machine config: validate `dots.toml` (V14), list profiles under column heads (`active` ● once set up, `profile`, `modules`, `installs`, `setup`, `when`), V22 warnings; if this machine is set up, plan its links (V2) without applying: conflicts warn, hard errors → exit ≠ 0.
 - `dots config` — open the machine config in `$VISUAL`/`$EDITOR`/`vi` (non-TTY: print it), then validate it.
 - `dots completions <fish|zsh|bash|elvish|powershell>` — completion script on stdout, generated from the clap definition (subcommands, flags, value lists, help texts, file/dir hints); the Homebrew formula installs them via `generate_completions_from_executable`.
 - `dots self-update` — replace this binary with the latest GitHub release (system `curl`, `sha256sum`/`shasum`, `tar`; latest = `/releases/latest` redirect). Homebrew/cargo installs: only print `brew upgrade dots` / `cargo install … --force`.
@@ -98,7 +98,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V11: `dots add` refuses paths outside `$HOME`, already-managed links, external symlinks, existing repo collisions, and non-interactive suspicious files without `--force`.
 - V12: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` exit 0.
 - V13: Read-only paths (`dots status`, every `--dry`) leave `<repo>/.git` byte-identical; ∀ `git` invocation from `src/git.rs` ! env `GIT_OPTIONAL_LOCKS=0` (⊥ index refresh writes).
-- V14: `Manifest::load` rejects before any action: profile `installs` entry without `[installs.<name>]`, `[installs.<name>]` with a `modules/<name>/` dir, a repo without `modules/` whose profile modules exist as top-level folders (old layout → `git mv` hint), reserved/invalid names, unknown `os`, unknown keys, bad globs. A missing module folder is only a link warning (git drops empty dirs).
+- V14: `Manifest::load` rejects before any action: profile `installs` entry without `[installs.<name>]`, profile `setup` entry without `setup/<name>.sh`, a `[modules.<name>]` table (old schema → hint: move packages to `[installs.<name>]`, list scripts under profile `setup`), a repo without `modules/` whose profile modules exist as top-level folders (old layout → `git mv` hint), reserved/invalid names, unknown `os`, unknown keys, bad globs. A missing module folder is only a link warning (git drops empty dirs).
 - V15: Only `dots init` evaluates `when`. Every other command uses `config.toml` profiles verbatim; unknown profile → error listing available profiles; missing config → error pointing to `dots init`.
 - V16: Setup script protocol: `check` passes → skip (`ok`); else `apply`; with `check`, `check` must pass after `apply` (`applied`) or the script is `failed`; no `apply` → `failed`. Scripts run after all packages, in profile order. `--dry` executes nothing (not even `check`).
 - V17: `installs = false` → `init` skips packages + setup scripts; explicit `dots install` still runs, with a notice. `dots` (sync) never installs.
@@ -106,7 +106,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - V19: (retired with T26.)
 - V20: `self-update` replaces the binary only after the archive's SHA-256 matches `SHA256SUMS` and the unpacked binary reports the expected `--version`; unpacked next to the binary, then one `rename`; any failure leaves the old binary byte-identical.
 - V21: `dots status` asks GitHub for the latest release once per 24 h (3 s timeout, silent on failure; the check is stamped before the request, so only runs started at the same moment can both ask), caching `checked`/`latest` in `~/.local/state/dots/update-check` — its only write; `DOTS_NO_UPDATE_CHECK` skips the check. dots never updates itself unasked.
-- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder or `[modules.<name>]` in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), `setup/*.sh` naming no unit. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
+- V22: `Manifest::lint` warns (stderr, never fails) on: a module folder in no profile, an `[installs.<name>]` in no profile, a profile module without `modules/<name>/` (hint: create it or `dots add module <name>`; only this machine's modules, every profile's in `check`/`init`), a `setup/*.sh` in no profile's `setup`. Shown once by every command that loads `dots.toml` (one loader). A profile not used by this machine never warns.
 - V23: `dots init` on a repo without `dots.toml` and `modules/` treats a top-level folder as a module only if a dotfile or dot-folder sits at its top (`.config`, `.zshrc`; not `.git`/`.gitkeep`/`.DS_Store`); other folders are left in place and named; none → error naming them, nothing changed (a clone made by this `init <url>` is removed again).
 
 ## §T
@@ -158,6 +158,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 | T43 | x      | Lean pass: diffs via `git diff --no-index` (drop `similar`), update check without lock file, `Selection::units` inlined; §C deps corrected                                                                                                                                                                                                                                                                              | V5, V21                                           |
 | T44 | x      | Drop `toml_edit`: `add module` edits `dots.toml` as text, verified by re-parsing                                                                                                                                                                                                                                                                                                                                        | I.cli, V14                                        |
 | T45 | x      | Shell completions (`dots completions <shell>`, `clap_complete`), help texts for every argument and value, Homebrew formula installs them                                                                                                                                                                                                                                                                                | I.cli                                             |
+| T46 | x      | Split units: modules = folders only, `[installs.x]` = package bundles, `setup = [..]` in profiles selects scripts; same name allowed across kinds; old `[modules.x]` → V14 error + hint; `add setup --profile`; schema.json, docs, `~/.files` migration                                                                                                                                                                 | I.manifest, I.setup, I.cli, V10, V14, V16, V22    |
 
 ## §B
 

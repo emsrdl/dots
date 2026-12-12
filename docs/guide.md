@@ -3,9 +3,10 @@
 ## How it fits together
 
 - Your **dotfiles repo** (default `~/.files`) is a git repo of your config files, separate from dots itself.
-- A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
-- An **install** is packages and/or a setup script without a folder, e.g. system settings.
-- A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.
+- A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked.
+- An **install** is a bundle of packages (`brew`, `pacman`, `apt`, `mise`).
+- A **setup script** (`setup/<name>.sh`) does what packages can't, e.g. change the login shell.
+- A **profile** picks modules, installs and setup scripts, e.g. `base`, `mac`, `work`. Only profiles combine them, so one name can be all three.
 - Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in your dotfiles repo.
 
 ## Getting started
@@ -63,7 +64,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 | `dots config`                            | Edit this machine's config, then validate it                                                               |
 | `dots add config <path> -m <module>`     | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files)               |
 | `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: new profile `<name>`)                           |
-| `dots add setup <name>`                  | Create `setup/<name>.sh` from a template                                                                   |
+| `dots add setup <name> [--profile <p>]`  | Create `setup/<name>.sh` from a template and add it to a profile                                           |
 | `dots unlink [--copy]`                   | Remove dots' links; `--copy` leaves real files                                                             |
 | `dots self-update`                       | Update dots to the latest release (installed with `install.sh` or from Releases)                           |
 | `dots completions <shell>`               | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it)                     |
@@ -82,7 +83,7 @@ dots add config ~/.config/foo -m foo       # move the config in, link it back
 dots                                       # commit, push
 ```
 
-`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about modules or installs no profile uses, profile modules without a folder, and setup scripts that match nothing.
+`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about modules, installs and setup scripts no profile uses, and about profile modules without a folder.
 
 ## Per-machine settings
 

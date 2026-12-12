@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/emsrdl/dots/main/schema.json",
   "title": "dots.toml",
-  "description": "dots manifest: profiles pick modules (folders in modules/) and installs (packages only). https://github.com/emsrdl/dots",
+  "description": "dots manifest: profiles pick modules (folders in modules/), installs (package bundles) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,7 +14,7 @@
       }
     },
     "profiles": {
-      "description": "A named set of modules and installs. Each machine lists its profiles in ~/.config/dots/config.toml.",
+      "description": "A named set of modules, installs and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -23,18 +23,8 @@
         "$ref": "#/definitions/profile"
       }
     },
-    "modules": {
-      "description": "Packages for a module. The module itself is the folder modules/<name>/; a section is only needed for packages.",
-      "type": "object",
-      "propertyNames": {
-        "$ref": "#/definitions/name"
-      },
-      "additionalProperties": {
-        "$ref": "#/definitions/packages"
-      }
-    },
     "installs": {
-      "description": "Packages without a folder (e.g. a desktop environment). A name is either a module or an install. Setup script: setup/<name>.sh.",
+      "description": "Package bundles, picked by profiles. The same name may also be a module or a setup script.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -134,6 +124,10 @@
         },
         "installs": {
           "description": "[installs.<name>] sections this profile installs.",
+          "$ref": "#/definitions/names"
+        },
+        "setup": {
+          "description": "Setup scripts setup/<name>.sh this profile runs on `dots install`, after all packages.",
           "$ref": "#/definitions/names"
         }
       }

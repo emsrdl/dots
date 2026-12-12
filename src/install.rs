@@ -1,4 +1,4 @@
-//! Packages and setup scripts of the selected modules/installs (V10, V16). Dry = print only (V1).
+//! Packages of the selected installs, then the selected setup scripts (V10, V16). Dry = print only (V1).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 
-use crate::manifest::{Manifest, SETUP_DIR, Selection};
+use crate::manifest::{Manifest, SETUP_DIR, Selection, setup_path};
 use crate::ui;
 use crate::util::{self, Os};
 
@@ -19,7 +19,7 @@ pub struct Plan {
     pub pacman: Vec<String>,
     pub apt: Vec<String>,
     pub mise: Vec<String>,
-    /// `setup/<name>.sh` of selected units that have one.
+    /// `setup/<name>.sh` of the selected setup scripts.
     pub scripts: Vec<PathBuf>,
 }
 
@@ -32,24 +32,18 @@ fn push_unique(dst: &mut Vec<String>, item: &str) {
 impl Plan {
     pub fn collect(m: &Manifest, sel: &Selection, repo: &Path) -> Plan {
         let mut p = Plan::default();
-        // Modules then installs: the order packages and setup scripts run in.
-        for unit in sel.modules.iter().chain(&sel.installs) {
-            if let Some(pk) = m.packages(unit) {
-                for b in &pk.brew {
-                    match b.strip_prefix("cask:") {
-                        Some(c) => push_unique(&mut p.cask, c),
-                        None => push_unique(&mut p.brew, b),
-                    }
+        for pk in sel.installs.iter().filter_map(|i| m.installs.get(i)) {
+            for b in &pk.brew {
+                match b.strip_prefix("cask:") {
+                    Some(c) => push_unique(&mut p.cask, c),
+                    None => push_unique(&mut p.brew, b),
                 }
-                pk.pacman.iter().for_each(|x| push_unique(&mut p.pacman, x));
-                pk.apt.iter().for_each(|x| push_unique(&mut p.apt, x));
-                pk.mise.iter().for_each(|x| push_unique(&mut p.mise, x));
             }
-            let script = repo.join(SETUP_DIR).join(format!("{unit}.sh"));
-            if script.is_file() {
-                p.scripts.push(script);
-            }
+            pk.pacman.iter().for_each(|x| push_unique(&mut p.pacman, x));
+            pk.apt.iter().for_each(|x| push_unique(&mut p.apt, x));
+            pk.mise.iter().for_each(|x| push_unique(&mut p.mise, x));
         }
+        p.scripts = sel.setup.iter().map(|s| setup_path(repo, s)).collect();
         p
     }
 
@@ -558,13 +552,14 @@ mod tests {
     const M: &str = r#"
 [profiles.p]
 modules = ["a", "b"]
-installs = ["i"]
-[modules.a]
+installs = ["a", "b", "i"]
+setup = ["a"]
+[installs.a]
 brew = ["git", "fish", "cask:ghostty"]
 pacman = ["git"]
 apt = ["fish"]
 mise = ["fzf"]
-[modules.b]
+[installs.b]
 brew = ["fish", "bat", "cask:ghostty", "cask:zed"]
 pacman = ["git", "bat"]
 [installs.i]
@@ -618,12 +613,14 @@ pacman = ["ghostty"]
         assert_eq!(p.cask, vec!["ghostty", "zed"]);
         assert_eq!(p.pacman, vec!["git", "bat", "ghostty"]);
         assert_eq!(p.mise, vec!["fzf"]);
-        assert!(p.scripts.is_empty());
+        // only the listed setup script, not one per install of the same name
+        assert_eq!(p.scripts, vec![PathBuf::from("/nonexistent/setup/a.sh")]);
     }
 
     #[test]
     fn v10_brewfile_on_mac_and_missing_managers_are_notes() {
-        let p = plan_in(Path::new("/r"));
+        let mut p = plan_in(Path::new("/r"));
+        p.scripts.clear(); // packages only
         let env = Env {
             os: Os::Mac,
             find: &|c: &str| (c == "brew").then(|| PathBuf::from("/opt/homebrew/bin/brew")),
@@ -645,7 +642,8 @@ pacman = ["ghostty"]
 
     #[test]
     fn v10_linux_sudo_apt_update_and_per_package_retry() {
-        let p = plan_in(Path::new("/r"));
+        let mut p = plan_in(Path::new("/r"));
+        p.scripts.clear(); // packages only
         let env = Env {
             os: Os::Linux,
             find: &find_all,

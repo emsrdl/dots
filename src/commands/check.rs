@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use super::{load_manifest, repo_dir, report_plan, select};
 use crate::config::Config;
 use crate::linker::Linker;
-use crate::manifest::{self, MANIFEST};
+use crate::manifest::MANIFEST;
 use crate::{state, ui, util};
 
 /// Read-only; works before `dots init` (then without the linking part).
@@ -29,19 +29,36 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         ))
     );
 
-    let uses = |p: &manifest::Profile| {
-        let mut v: Vec<&str> = p.modules.iter().map(String::as_str).collect();
-        v.extend(p.installs.iter().map(String::as_str));
-        v.join(", ")
+    // One row per profile: name, its modules, installs and setup scripts.
+    let head = ["profile", "modules", "installs", "setup"].map(String::from);
+    let rows: Vec<[String; 4]> = m
+        .profiles
+        .iter()
+        .map(|(name, p)| {
+            [
+                name.clone(),
+                p.modules.join(", "),
+                p.installs.join(", "),
+                p.setup.join(", "),
+            ]
+        })
+        .collect();
+    let widths: Vec<usize> = (0..4)
+        .map(|i| {
+            rows.iter()
+                .chain([&head])
+                .map(|r| r[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String; 4]| -> String {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}  "))
+            .collect()
     };
-    let width = |it: &mut dyn Iterator<Item = usize>, head: &str| {
-        it.max().unwrap_or(0).max(head.chars().count())
-    };
-    let wn = width(&mut m.profiles.keys().map(|k| k.chars().count()), "profile");
-    let wu = width(
-        &mut m.profiles.values().map(|p| uses(p).chars().count()),
-        "uses",
-    );
     // The `active` column only exists once this machine is set up.
     let active = |cell: &str| {
         if cfg.is_some() {
@@ -52,22 +69,12 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     };
     println!(
         "  {}",
-        ui::dim(&format!(
-            "{}{:<wn$}  {:<wu$}  when",
-            active("active"),
-            "profile",
-            "uses"
-        ))
+        ui::dim(&format!("{}{}when", active("active"), line(&head)))
     );
-    for (name, p) in &m.profiles {
+    for ((name, p), row) in m.profiles.iter().zip(&rows) {
         let mark = if mine.contains(name) { "●" } else { "" };
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        println!(
-            "  {}{name:<wn$}  {:<wu$}  {}",
-            active(mark),
-            uses(p),
-            ui::dim(&when)
-        );
+        println!("  {}{}{}", active(mark), line(row), ui::dim(&when));
     }
 
     let Some(cfg) = cfg else {

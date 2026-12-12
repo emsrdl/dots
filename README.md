@@ -59,9 +59,11 @@ $ dots link
 ```toml
 [profiles.mac]
 when = { os = "macos" }
-modules = ["mac"]
+modules = ["mac"]         # modules/mac/ → $HOME
+installs = ["mac"]        # packages below
+setup = ["mac"]           # setup/mac.sh
 
-[modules.mac]
+[installs.mac]
 brew = ["fish", "neovim", "cask:ghostty"]
 ```
 

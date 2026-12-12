@@ -5,8 +5,8 @@
 | Path              | Purpose                                                                      |
 | ----------------- | ---------------------------------------------------------------------------- |
 | `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is linked. |
-| `dots.toml`       | Profiles, packages, installs                                                 |
-| `setup/<name>.sh` | Setup script for the module or install `<name>`                              |
+| `dots.toml`       | Profiles and installs (package bundles)                                      |
+| `setup/<name>.sh` | Setup script; runs when an active profile lists `<name>` under `setup`       |
 
 ## dots.toml
 
@@ -21,22 +21,21 @@ modules = ["base"]
 
 [profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
-modules = ["linux-arch"]
-installs = ["linux"]
+modules = ["linux-arch"]             # modules/linux-arch/
+installs = ["linux-arch"]            # [installs.linux-arch] below
+setup = ["linux"]                    # setup/linux.sh
 
 [profiles.full]                      # no `when`: picked by hand
 modules = ["extended"]
 
-[modules.linux-arch]
+[installs.linux-arch]
 pacman = ["fish", "neovim"]
 mise = ["carapace"]                  # GitHub-release tools, no root needed
-
-[installs.linux]                     # packages and/or setup/linux.sh, no folder
 ```
 
-- **Profiles** list modules and installs. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
+- **Profiles** combine modules, installs and setup scripts; nothing else links them. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
 - **Packages**: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`, each installed by exactly that manager. `apt-get update` runs first; a failed batch is retried per package and every failure reported; missing managers are skipped.
-- **Names** are unique: either a module or an install.
+- **Names** are unique per kind. One name may be a module, an install and a setup script at once; the profile key says which.
 - **Editor support**: the `#:schema` line (written by `dots init`) gives completion, hover docs and validation in editors using Taplo, e.g. VS Code with Even Better TOML, Zed, Helix or Neovim with `taplo` LSP.
 
 ## Machine config
@@ -51,14 +50,14 @@ installs = true        # false: link and sync only
 
 ## Setup scripts
 
-`setup/<name>.sh` runs on `dots install` and `dots init` after all packages, from the root of the dotfiles repo, with `DOTS_REPO` and `DOTS_OS` set:
+`setup/<name>.sh` runs when an active profile lists it under `setup`, on `dots install` and `dots init` after all packages, from the root of the dotfiles repo, with `DOTS_REPO` and `DOTS_OS` set:
 
 ```bash
 check() { [[ "$(dscl . -read "$HOME" UserShell)" == *fish ]]; }   # optional: 0 = done
 apply() { chsh -s "$(command -v fish)"; }
 ```
 
-`check` passes → skip (`already set up`). Otherwise `apply` runs (stops at its first failing command) and `check` must pass after (`applied`). Without `check`, `apply` runs every time. A failing script is reported with the reason; one failure never stops the others. Scripts matching no module or install are reported.
+`check` passes → skip (`already set up`). Otherwise `apply` runs (stops at its first failing command) and `check` must pass after (`applied`). Without `check`, `apply` runs every time. A failing script is reported with the reason; one failure never stops the others. A listed script that doesn't exist is an error; a script no profile lists is reported.
 
 ## Safety
 

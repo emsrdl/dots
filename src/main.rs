@@ -124,10 +124,13 @@ enum AddCmd {
         #[arg(long)]
         force: bool,
     },
-    /// Create setup/<name>.sh for a module or install
+    /// Create setup/<name>.sh and add it to a profile (--profile)
     Setup {
-        /// Module or install the script belongs to
+        /// Name of the script (setup/<name>.sh)
         name: String,
+        /// Profile whose `setup` runs it
+        #[arg(short, long)]
+        profile: Option<String>,
     },
     /// Create a module folder and add it to a profile (default: a new profile of the same name)
     Module {
@@ -210,7 +213,7 @@ fn run() -> Result<()> {
                     module,
                     force,
                 } => cmd_add_config(&app, &path, &module, force),
-                AddCmd::Setup { name } => cmd_add_setup(&app, &name),
+                AddCmd::Setup { name, profile } => cmd_add_setup(&app, &name, profile.as_deref()),
                 AddCmd::Module { name, profile } => cmd_add_module(&app, &name, profile.as_deref()),
             }
         }
