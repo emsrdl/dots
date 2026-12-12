@@ -2,19 +2,19 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/emsrdl/dots/main/schema.json",
   "title": "dots.toml",
-  "description": "dots manifest: profiles pick modules (folders in modules/), installs (package bundles) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
+  "description": "dots manifest: profiles pick configs (folders in configs/), installs (package bundles) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "ignore": {
-      "description": "Extra glob patterns never linked, matched against the path inside a module or any path component. Always ignored: .git, .gitkeep, .DS_Store.",
+      "description": "Extra glob patterns never linked, matched against the path inside configs or any path component. Always ignored: .git, .gitkeep, .DS_Store.",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "profiles": {
-      "description": "A named set of modules, installs and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
+      "description": "A named set of configs, installs and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -24,7 +24,7 @@
       }
     },
     "installs": {
-      "description": "Package bundles, picked by profiles. The same name may also be a module or a setup script.",
+      "description": "Package bundles, picked by profiles. The same name may also be configs or a setup script.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -118,8 +118,8 @@
             }
           ]
         },
-        "modules": {
-          "description": "Folders in modules/ this profile links.",
+        "configs": {
+          "description": "Folders in configs/ this profile links.",
           "$ref": "#/definitions/names"
         },
         "installs": {

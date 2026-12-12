@@ -35,7 +35,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
 
     let row = |k: &str, v: &str| println!("{} {v}", ui::dim(&format!("{k:<9}")));
     row("profiles", &app.cfg.profiles.join(", "));
-    row("modules", &sel.modules.join(", "));
+    row("configs", &sel.configs.join(", "));
     if !sel.installs.is_empty() {
         row("installs", &sel.installs.join(", "));
     }

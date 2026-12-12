@@ -1,6 +1,6 @@
 [profiles.base]
 when = "always"
-modules = ["base"]
+configs = ["base"]
 setup = ["base"]
 
 [profiles.debian]

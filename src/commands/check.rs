@@ -24,20 +24,20 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             "{} is valid · {}, {}, {}",
             ui::tilde(&repo.join(MANIFEST), &home),
             ui::count(m.profiles.len(), "profile", "profiles"),
-            ui::count(m.all_modules().len(), "module", "modules"),
+            ui::count(m.all_configs().len(), "configs", "configs"),
             ui::count(m.installs.len(), "install", "installs"),
         ))
     );
 
-    // One row per profile: name, its modules, installs and setup scripts.
-    let head = ["profile", "modules", "installs", "setup"].map(String::from);
+    // One row per profile: name, its configs, installs and setup scripts.
+    let head = ["profile", "configs", "installs", "setup"].map(String::from);
     let rows: Vec<[String; 4]> = m
         .profiles
         .iter()
         .map(|(name, p)| {
             [
                 name.clone(),
-                p.modules.join(", "),
+                p.configs.join(", "),
                 p.installs.join(", "),
                 p.setup.join(", "),
             ]
@@ -86,7 +86,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     };
     let sel = select(&m, &cfg.profiles, &home)?;
     let st = state::State::load(&home)?;
-    let lp = Linker::new(&home, &repo, &m, &sel.modules).plan(&st)?;
+    let lp = Linker::new(&home, &repo, &m, &sel.configs).plan(&st)?;
     report_plan(&lp);
     if !lp.errors.is_empty() {
         bail!(

@@ -198,7 +198,7 @@ if [ "$has_check" = 1 ]; then
 fi
 exit 0"#;
 
-/// Starting point for `dots add setup <name>`; follows the same protocol.
+/// Starting point for `dots new setup <name>`; follows the same protocol.
 pub const SETUP_TEMPLATE: &str = r#"#!/usr/bin/env bash
 # Run by `dots install`. Optional check(): exit 0 when already set up (apply is
 # then skipped); after apply, check must pass.
@@ -551,7 +551,7 @@ mod tests {
 
     const M: &str = r#"
 [profiles.p]
-modules = ["a", "b"]
+configs = ["a", "b"]
 installs = ["a", "b", "i"]
 setup = ["a"]
 [installs.a]

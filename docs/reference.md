@@ -4,7 +4,7 @@
 
 | Path              | Purpose                                                                      |
 | ----------------- | ---------------------------------------------------------------------------- |
-| `modules/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `modules/` is linked. |
+| `configs/<name>/` | Mirrors `$HOME`; every file is linked. Nothing outside `configs/` is linked. |
 | `dots.toml`       | Profiles and installs (package bundles)                                      |
 | `setup/<name>.sh` | Setup script; runs when an active profile lists `<name>` under `setup`       |
 
@@ -17,25 +17,25 @@ ignore = [".backup"]                 # extra globs; .git, .gitkeep, .DS_Store al
 
 [profiles.base]
 when = "always"                      # suggested on every machine
-modules = ["base"]
+configs = ["base"]
 
 [profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
-modules = ["linux-arch"]             # modules/linux-arch/
+configs = ["linux-arch"]             # configs/linux-arch/
 installs = ["linux-arch"]            # [installs.linux-arch] below
 setup = ["linux"]                    # setup/linux.sh
 
 [profiles.full]                      # no `when`: picked by hand
-modules = ["extended"]
+configs = ["extended"]
 
 [installs.linux-arch]
 pacman = ["fish", "neovim"]
 mise = ["carapace"]                  # GitHub-release tools, no root needed
 ```
 
-- **Profiles** combine modules, installs and setup scripts; nothing else links them. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
+- **Profiles** combine configs, installs and setup scripts; nothing else links them. `when` (`"always"`, or `os` and/or `has_cmd`) only pre-selects profiles during `dots init`; afterwards the machine config decides.
 - **Packages**: `brew` (`cask:<name>` for casks, macOS only), `pacman`, `apt`, `mise`, each installed by exactly that manager. `apt-get update` runs first; a failed batch is retried per package and every failure reported; missing managers are skipped.
-- **Names** are unique per kind. One name may be a module, an install and a setup script at once; the profile key says which.
+- **Names** are unique per kind. One name may be configs, an install and a setup script at once; the profile key says which.
 - **Editor support**: the `#:schema` line (written by `dots init`) gives completion, hover docs and validation in editors using Taplo, e.g. VS Code with Even Better TOML, Zed, Helix or Neovim with `taplo` LSP.
 
 ## Machine config

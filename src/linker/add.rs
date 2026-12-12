@@ -1,4 +1,4 @@
-//! `dots add config`: move files from `$HOME` into a module and link them
+//! `dots add`: move files from `$HOME` into configs and link them
 //! back (V11), refusing machine-local files and confirming likely secrets.
 
 use std::fs;
@@ -7,16 +7,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::{Linker, symlink_atomic, tilde, walk};
-use crate::manifest::{Ignore, MODULES_DIR, module_dir};
+use crate::manifest::{CONFIGS_DIR, Ignore, configs_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
 use crate::util;
 
 impl Linker<'_> {
-    pub fn add(&self, path: &Path, module: &str, force: bool, io: &mut Io) -> Result<()> {
-        if !self.active.iter().any(|a| a == module) {
+    pub fn add(&self, path: &Path, to: &str, force: bool, io: &mut Io) -> Result<()> {
+        if !self.active.iter().any(|a| a == to) {
             bail!(
-                "module `{module}` is not active on this machine (active: {}); add it with `dots add module {module} --profile <profile>`",
+                "configs `{to}` is not active on this machine (active: {}); add it to a profile with `dots new configs {to} --profile <profile>`",
                 if self.active.is_empty() {
                     "none".to_string()
                 } else {
@@ -46,7 +46,7 @@ impl Linker<'_> {
             );
         }
 
-        let mroot = module_dir(self.repo, module);
+        let mroot = configs_dir(self.repo, to);
         let ig = &self.ignore;
 
         let mut files = Vec::new();
@@ -131,9 +131,9 @@ impl Linker<'_> {
             io.out,
             "{}",
             ui::done(&format!(
-                "Moved {} to {}/{module} ({})",
+                "Moved {} to {}/{to} ({})",
                 tilde(&rel),
-                MODULES_DIR,
+                CONFIGS_DIR,
                 ui::count(files.len(), "file", "files")
             ))
         )?;
