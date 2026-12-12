@@ -79,9 +79,9 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
-    /// Overview of this machine: profiles, configs, links, git
+    /// Show this machine's profiles, configs, packages, links and git state
     Status,
-    /// Check dots.toml and whether linking works on this machine (changes nothing)
+    /// Check dots.toml and whether linking works on this machine
     Check,
     /// Move a file or folder from $HOME into configs and link it back
     Add {
@@ -135,7 +135,7 @@ enum NewCmd {
 
 #[derive(Args)]
 struct NewArgs {
-    /// Name, the same as in a profile's list
+    /// Name as listed in profiles
     name: String,
     /// Profile to list it in
     #[arg(short, long)]

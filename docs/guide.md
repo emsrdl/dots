@@ -60,7 +60,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 | `dots install`                             | Packages, then setup scripts. `--dry`                                                                      |
 | `dots link`                                | Links only, no git. `--dry`, `--on-conflict`                                                               |
 | `dots status`                              | Profiles, configs, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
-| `dots check`                               | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing)          |
+| `dots check`                               | Check `dots.toml`, show which profile uses what, and whether linking works here                            |
 | `dots config`                              | Edit this machine's config, then validate it                                                               |
 | `dots add <path> --to <configs>`           | Move a file/folder from `$HOME` into configs and link it (warns about secrets, large files)                |
 | `dots new configs <name> [--profile <p>]`  | Create `configs/<name>/`; `--profile` lists it in that profile                                             |
