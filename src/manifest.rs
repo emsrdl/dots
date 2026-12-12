@@ -1,5 +1,5 @@
-//! `dots.toml`: profiles select configs (folders), installs (package
-//! bundles) and setup scripts. Only profiles combine them.
+//! `dots.toml`: profiles select configs (folders), packages (lists per
+//! package manager) and setup scripts. Only profiles combine them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,7 +51,7 @@ pub enum When {
 pub struct Profile {
     pub when: Option<When>,
     pub configs: Vec<String>,
-    pub installs: Vec<String>,
+    pub packages: Vec<String>,
     pub setup: Vec<String>,
 }
 
@@ -72,14 +72,14 @@ pub struct Packages {
 pub struct Manifest {
     pub ignore: Vec<String>,
     pub profiles: BTreeMap<String, Profile>,
-    pub installs: BTreeMap<String, Packages>,
+    pub packages: BTreeMap<String, Packages>,
 }
 
 /// What a machine's profiles resolve to, in profile order, deduplicated.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub configs: Vec<String>,
-    pub installs: Vec<String>,
+    pub packages: Vec<String>,
     pub setup: Vec<String>,
 }
 
@@ -91,7 +91,7 @@ struct Raw {
     #[serde(default)]
     profiles: BTreeMap<String, RawProfile>,
     #[serde(default)]
-    installs: BTreeMap<String, Packages>,
+    packages: BTreeMap<String, Packages>,
 }
 
 #[derive(Deserialize)]
@@ -101,7 +101,7 @@ struct RawProfile {
     #[serde(default)]
     configs: Vec<String>,
     #[serde(default)]
-    installs: Vec<String>,
+    packages: Vec<String>,
     #[serde(default)]
     setup: Vec<String>,
 }
@@ -197,7 +197,7 @@ impl Manifest {
                 Profile {
                     when,
                     configs: p.configs,
-                    installs: p.installs,
+                    packages: p.packages,
                     setup: p.setup,
                 },
             );
@@ -205,7 +205,7 @@ impl Manifest {
         let m = Manifest {
             ignore: raw.ignore,
             profiles,
-            installs: raw.installs,
+            packages: raw.packages,
         };
         m.validate()?;
         Ok(m)
@@ -223,7 +223,7 @@ impl Manifest {
     }
 
     fn validate(&self) -> Result<()> {
-        for n in self.profiles.keys().chain(self.installs.keys()) {
+        for n in self.profiles.keys().chain(self.packages.keys()) {
             if !valid_name(n) {
                 bail!("invalid name `{n}` (use letters, digits, `-`, `_`)");
             }
@@ -234,13 +234,13 @@ impl Manifest {
                     bail!("profile `{name}`: invalid {kind} name `{bad}`");
                 }
             }
-            for i in &p.installs {
-                if !self.installs.contains_key(i) {
-                    bail!("profile `{name}`: install `{i}` has no [installs.{i}] section");
+            for i in &p.packages {
+                if !self.packages.contains_key(i) {
+                    bail!("profile `{name}` lists packages `{i}`, but there is no [packages.{i}]");
                 }
             }
         }
-        for (n, pk) in &self.installs {
+        for (n, pk) in &self.packages {
             if pk.brew.iter().any(|b| b.strip_prefix("cask:") == Some("")) {
                 bail!("`{n}`: empty `cask:` entry");
             }
@@ -293,7 +293,7 @@ impl Manifest {
             })?;
             for (dst, src) in [
                 (&mut s.configs, &p.configs),
-                (&mut s.installs, &p.installs),
+                (&mut s.packages, &p.packages),
                 (&mut s.setup, &p.setup),
             ] {
                 for n in src {
@@ -315,7 +315,7 @@ impl Manifest {
             .collect()
     }
 
-    /// Repo warnings (V22): configs, installs and setup scripts no profile
+    /// Repo warnings (V22): configs, packages and setup scripts no profile
     /// uses, profile configs without a folder. Errors are `load`'s job.
     /// `machine`: this machine's profiles; then only its configs are checked
     /// for a folder (`None`: every profile, for `check` and `init`).
@@ -327,9 +327,9 @@ impl Manifest {
                 .map(String::as_str)
                 .collect()
         };
-        let (used_configs, used_installs, used_setup) = (
+        let (used_configs, used_packages, used_setup) = (
             in_profiles(|p| &p.configs),
-            in_profiles(|p| &p.installs),
+            in_profiles(|p| &p.packages),
             in_profiles(|p| &p.setup),
         );
         let folders = subdirs(&repo.join(CONFIGS_DIR));
@@ -343,12 +343,12 @@ impl Manifest {
             ));
         }
         for n in self
-            .installs
+            .packages
             .keys()
-            .filter(|n| !used_installs.contains(n.as_str()))
+            .filter(|n| !used_packages.contains(n.as_str()))
         {
             w.push(format!(
-                "install `{n}` is in no profile, so it is never used (add it to a profile in {MANIFEST})"
+                "[packages.{n}] is in no profile, so it is never installed (add it to a profile's `packages` in {MANIFEST})"
             ));
         }
         let mine = machine.and_then(|p| self.select(p).ok());
@@ -392,7 +392,7 @@ impl Manifest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Configs,
-    Installs,
+    Packages,
     Setup,
 }
 
@@ -401,7 +401,7 @@ impl Kind {
     pub fn key(self) -> &'static str {
         match self {
             Kind::Configs => "configs",
-            Kind::Installs => "installs",
+            Kind::Packages => "packages",
             Kind::Setup => "setup",
         }
     }
@@ -410,7 +410,7 @@ impl Kind {
     pub fn listed(self, p: &Profile) -> &[String] {
         match self {
             Kind::Configs => &p.configs,
-            Kind::Installs => &p.installs,
+            Kind::Packages => &p.packages,
             Kind::Setup => &p.setup,
         }
     }
@@ -418,7 +418,7 @@ impl Kind {
     fn list(self, p: &mut Profile) -> &mut Vec<String> {
         match self {
             Kind::Configs => &mut p.configs,
-            Kind::Installs => &mut p.installs,
+            Kind::Packages => &mut p.packages,
             Kind::Setup => &mut p.setup,
         }
     }
@@ -460,19 +460,19 @@ pub fn list_in_profile(src: &str, kind: Kind, name: &str, profile: &str) -> Resu
     }
 }
 
-/// `dots.toml` text with an empty `[installs.<name>]` at the end.
+/// `dots.toml` text with an empty `[packages.<name>]` at the end.
 pub fn add_install(src: &str, name: &str) -> Result<String> {
     let m = Manifest::parse(src)?;
-    check_name(Kind::Installs, name)?;
-    if m.installs.contains_key(name) {
-        bail!("[installs.{name}] already exists");
+    check_name(Kind::Packages, name)?;
+    if m.packages.contains_key(name) {
+        bail!("[packages.{name}] already exists");
     }
-    let out = insert_lines(src, src.len(), &format!("\n[installs.{name}]\n"));
+    let out = insert_lines(src, src.len(), &format!("\n[packages.{name}]\n"));
     let mut want = m;
-    want.installs.insert(name.into(), Packages::default());
+    want.packages.insert(name.into(), Packages::default());
     match Manifest::parse(&out) {
         Ok(got) if got == want => Ok(out),
-        _ => bail!("could not edit {MANIFEST} automatically; add [installs.{name}] by hand"),
+        _ => bail!("could not edit {MANIFEST} automatically; add [packages.{name}] by hand"),
     }
 }
 
@@ -534,7 +534,7 @@ fn insert_lines(src: &str, at: usize, text: &str) -> String {
     format!("{head}{nl}{text}{tail}")
 }
 
-/// `src` with `name` appended to the `key` list (`configs`, `installs`, `setup`) of
+/// `src` with `name` appended to the `key` list (`configs`, `packages`, `setup`) of
 /// `[profiles.<p>]` (the key is added after its last entry if missing). `None`
 /// if the profile is not a plain table.
 fn append_to_profile(src: &str, p: &str, key_name: &str, name: &str) -> Option<String> {
@@ -777,30 +777,30 @@ configs = ["base"]
 [profiles.mac]
 when = { os = "macos" }
 configs = ["mac"]
-installs = ["mac"]
+packages = ["mac"]
 setup = ["mac"]
 
 [profiles.arch]
 when = { os = "linux", has_cmd = "pacman" }
 configs = ["linux", "linux-arch"]
-installs = ["linux-arch"]
+packages = ["linux-arch"]
 setup = ["linux"]
 
 [profiles.full]
 configs = ["extended"]
 
 [profiles.desktop]
-installs = ["hyprland"]
+packages = ["hyprland"]
 setup = ["linux", "hyprland"]
 
-[installs.mac]
+[packages.mac]
 brew = ["git", "cask:ghostty"]
 
-[installs.linux-arch]
+[packages.linux-arch]
 pacman = ["git"]
 mise = ["carapace"]
 
-[installs.hyprland]
+[packages.hyprland]
 pacman = ["ghostty"]
 "#;
 
@@ -819,20 +819,20 @@ pacman = ["ghostty"]
         std::fs::write(r.join(SETUP_DIR).join("bsae.sh"), "").unwrap();
         std::fs::write(r.join(SETUP_DIR).join("base.sh"), "").unwrap();
         let m = Manifest::parse(
-            "[profiles.p]\nconfigs = [\"base\", \"gone\"]\ninstalls = [\"x\"]\nsetup = [\"base\"]\n\n[installs.x]\n[installs.idle]\n",
+            "[profiles.p]\nconfigs = [\"base\", \"gone\"]\npackages = [\"x\"]\nsetup = [\"base\"]\n\n[packages.x]\n[packages.idle]\n",
         )
         .unwrap();
         let w = m.lint(r, None).join("\n");
         for needle in [
             "configs/parked/ is in no profile",
-            "install `idle` is in no profile",
+            "[packages.idle] is in no profile",
             "configs `gone` has no folder",
             "setup/bsae.sh is in no profile",
         ] {
             assert!(w.contains(needle), "{needle}:\n{w}");
         }
         assert!(
-            !w.contains("`base`") && !w.contains("install `x`") && !w.contains("base.sh"),
+            !w.contains("`base`") && !w.contains("[packages.x]") && !w.contains("base.sh"),
             "{w}"
         );
         // a machine whose profiles do not list `gone` is not told about its folder
@@ -861,9 +861,9 @@ pacman = ["ghostty"]
         assert_eq!(m.profiles.len(), 5);
         assert_eq!(m.profiles["base"].when, Some(When::Always));
         assert_eq!(m.profiles["full"].when, None);
-        assert_eq!(m.installs["mac"].brew, vec!["git", "cask:ghostty"]);
+        assert_eq!(m.packages["mac"].brew, vec!["git", "cask:ghostty"]);
         assert_eq!(m.profiles["desktop"].setup, vec!["linux", "hyprland"]);
-        assert_eq!(m.installs["hyprland"].pacman, vec!["ghostty"]);
+        assert_eq!(m.packages["hyprland"].pacman, vec!["ghostty"]);
         assert_eq!(
             m.all_configs().into_iter().collect::<Vec<_>>(),
             vec!["base", "extended", "linux", "linux-arch", "mac"]
@@ -882,7 +882,7 @@ pacman = ["ghostty"]
             names(&s.configs),
             vec!["linux", "linux-arch", "base", "extended"]
         );
-        assert_eq!(names(&s.installs), vec!["linux-arch", "hyprland"]);
+        assert_eq!(names(&s.packages), vec!["linux-arch", "hyprland"]);
         assert_eq!(names(&s.setup), vec!["linux", "hyprland"]);
         let e = m.select(&["ful".into()]).unwrap_err().to_string();
         assert!(
@@ -907,18 +907,18 @@ pacman = ["ghostty"]
             "[profiles.x]\nwhen = \"sometimes\"",
             "[profiles.x]\nwhen = { profile = \"full\" }",
             "[profiles.x]\nmodulez = [\"a\"]",
-            "[profiles.x]\ninstalls = [\"nope\"]",
+            "[profiles.x]\npackages = [\"nope\"]",
             "[profiles.x]\nconfigs = [\"../up\"]",
             "[profiles.x]\nsetup = [\"../up\"]",
-            "[installs.a]\ncask = [\"x\"]",
-            "[installs.a]\nbrew = [\"cask:\"]",
+            "[packages.a]\ncask = [\"x\"]",
+            "[packages.a]\nbrew = [\"cask:\"]",
             "ignore = [\"[\"]",
         ] {
             assert!(Manifest::parse(bad).is_err(), "accepted: {bad}");
         }
-        // one name for configs, an install and a setup script
+        // one name for configs, packages and a setup script
         let m = Manifest::parse(
-            "[profiles.mac]\nconfigs = [\"mac\"]\ninstalls = [\"mac\"]\nsetup = [\"mac\"]\n[installs.mac]\n",
+            "[profiles.mac]\nconfigs = [\"mac\"]\npackages = [\"mac\"]\nsetup = [\"mac\"]\n[packages.mac]\n",
         )
         .unwrap();
         assert_eq!(m.profiles["mac"].setup, vec!["mac"]);
@@ -930,7 +930,7 @@ pacman = ["ghostty"]
         let r = tmp.path();
         std::fs::write(
             r.join(MANIFEST),
-            "[profiles.p]\nconfigs = [\"i\"]\ninstalls = [\"i\"]\nsetup = [\"i\"]\n[installs.i]\n",
+            "[profiles.p]\nconfigs = [\"i\"]\npackages = [\"i\"]\nsetup = [\"i\"]\n[packages.i]\n",
         )
         .unwrap();
         let e = format!("{:#}", Manifest::load(r).unwrap_err());
@@ -958,7 +958,7 @@ pacman = ["ghostty"]
 
     #[test]
     fn list_in_profile_keeps_comments_and_validates() {
-        let src = "# my dotfiles\n[profiles.mac]\nwhen = { os = \"macos\" }\nconfigs = [\"mac\"] # mine\n\n[installs.mac]\nbrew = [\"git\"]\n\n[installs.tools]\n";
+        let src = "# my dotfiles\n[profiles.mac]\nwhen = { os = \"macos\" }\nconfigs = [\"mac\"] # mine\n\n[packages.mac]\nbrew = [\"git\"]\n\n[packages.tools]\n";
         let out = list_in_profile(src, Kind::Configs, "work", "mac").unwrap();
         assert!(out.starts_with("# my dotfiles\n"), "{out}");
         assert!(
@@ -967,10 +967,10 @@ pacman = ["ghostty"]
         );
         let out = list_in_profile(&out, Kind::Setup, "mac", "mac").unwrap();
         assert!(out.contains("# mine\nsetup = [\"mac\"]\n"), "{out}");
-        let out = list_in_profile(&out, Kind::Installs, "tools", "mac").unwrap();
+        let out = list_in_profile(&out, Kind::Packages, "tools", "mac").unwrap();
         let m = Manifest::parse(&out).unwrap();
         assert_eq!(m.profiles["mac"].configs, vec!["mac", "work"]);
-        assert_eq!(m.profiles["mac"].installs, vec!["tools"]);
+        assert_eq!(m.profiles["mac"].packages, vec!["tools"]);
         assert_eq!(m.profiles["mac"].setup, vec!["mac"]);
 
         for (kind, name, prof, needle) in [
@@ -982,7 +982,7 @@ pacman = ["ghostty"]
             ),
             (Kind::Setup, "x", "nope", "unknown profile `nope`"),
             (Kind::Configs, "a b", "mac", "invalid configs name"),
-            (Kind::Installs, "gone", "mac", "by hand"),
+            (Kind::Packages, "gone", "mac", "by hand"),
         ] {
             let e = list_in_profile(src, kind, name, prof)
                 .unwrap_err()
@@ -997,7 +997,7 @@ pacman = ["ghostty"]
         let out = add_install(src, "fonts").unwrap();
         assert_eq!(
             out,
-            "[profiles.mac]\nconfigs = [\"mac\"]\n\n[installs.fonts]\n"
+            "[profiles.mac]\nconfigs = [\"mac\"]\n\n[packages.fonts]\n"
         );
         let e = add_install(&out, "fonts").unwrap_err().to_string();
         assert!(e.contains("already exists"), "{e}");

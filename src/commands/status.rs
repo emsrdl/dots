@@ -36,8 +36,8 @@ pub fn cmd_status(app: &App) -> Result<()> {
     let row = |k: &str, v: &str| println!("{} {v}", ui::dim(&format!("{k:<9}")));
     row("profiles", &app.cfg.profiles.join(", "));
     row("configs", &sel.configs.join(", "));
-    if !sel.installs.is_empty() {
-        row("installs", &sel.installs.join(", "));
+    if !sel.packages.is_empty() {
+        row("packages", &sel.packages.join(", "));
     }
     let plan = install::Plan::collect(&m, &sel, &app.repo);
     if !plan.scripts.is_empty() {

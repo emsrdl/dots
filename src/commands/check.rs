@@ -25,12 +25,12 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             ui::tilde(&repo.join(MANIFEST), &home),
             ui::count(m.profiles.len(), "profile", "profiles"),
             ui::count(m.all_configs().len(), "configs", "configs"),
-            ui::count(m.installs.len(), "install", "installs"),
+            ui::count(m.packages.len(), "packages", "packages"),
         ))
     );
 
-    // One row per profile: name, its configs, installs and setup scripts.
-    let head = ["profile", "configs", "installs", "setup"].map(String::from);
+    // One row per profile: name, its configs, packages and setup scripts.
+    let head = ["profile", "configs", "packages", "setup"].map(String::from);
     let rows: Vec<[String; 4]> = m
         .profiles
         .iter()
@@ -38,7 +38,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             [
                 name.clone(),
                 p.configs.join(", "),
-                p.installs.join(", "),
+                p.packages.join(", "),
                 p.setup.join(", "),
             ]
         })

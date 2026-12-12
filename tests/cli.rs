@@ -183,23 +183,23 @@ ignore = ["README.md"]
 [profiles.min]
 when = "always"
 configs = ["base"]
-installs = ["base"]
+packages = ["base"]
 
 [profiles.full]
 configs = ["base", "extended"]
-installs = ["base", "extended", "tools"]
+packages = ["base", "extended", "tools"]
 
 [profiles.never]
 when = { os = "windows" }
 configs = ["windows"]
 
-[installs.base]
+[packages.base]
 brew = ["git", "fish"]
 
-[installs.extended]
+[packages.extended]
 brew = ["fish", "bat", "cask:zed"]
 
-[installs.tools]
+[packages.tools]
 brew = ["git"]
 "#;
 
@@ -514,12 +514,12 @@ fn v14_invalid_manifest_is_rejected_before_any_action() {
     put(&e.repo.join("configs/base/.zshrc"), "z");
     put(
         &e.repo.join("dots.toml"),
-        "[profiles.full]\nconfigs = [\"base\"]\ninstalls = [\"nope\"]\n",
+        "[profiles.full]\nconfigs = [\"base\"]\npackages = [\"nope\"]\n",
     );
     let before = snapshot(&e.root);
     let out = e.fail(&["link"]);
     assert!(
-        out.contains("install `nope` has no [installs.nope]"),
+        out.contains("lists packages `nope`, but there is no [packages.nope]"),
         "{out}"
     );
     assert_eq!(snapshot(&e.root), before);
@@ -989,10 +989,10 @@ fn new_creates_and_lists_in_profile() {
     assert!(e.repo.join("configs/extra").is_dir() && e.manifest() == m);
 
     // an install: table plus profile entry; works for the same name as configs
-    e.ok(&["new", "installs", "work", "--profile", "full"]);
+    e.ok(&["new", "packages", "work", "--profile", "full"]);
     let m = e.manifest();
     assert!(
-        m.contains("[installs.work]") && m.contains("installs = [\"work\"]"),
+        m.contains("[packages.work]") && m.contains("packages = [\"work\"]"),
         "{m}"
     );
 

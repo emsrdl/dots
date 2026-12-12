@@ -4,9 +4,9 @@
 
 - Your **dotfiles repo** (default `~/.files`) is a git repo of your config files, separate from dots itself.
 - **Configs** are a folder under `configs/` that mirrors `$HOME`. Every file in it is linked.
-- An **install** is a bundle of packages (`brew`, `pacman`, `apt`, `mise`).
+- **Packages** are lists per package manager (`brew`, `pacman`, `apt`, `mise`), in `[packages.<name>]`.
 - A **setup script** (`setup/<name>.sh`) does what packages can't, e.g. change the login shell.
-- A **profile** picks configs, installs and setup scripts, e.g. `base`, `mac`, `work`. Only profiles combine them, so one name can be all three.
+- A **profile** picks configs, packages and setup scripts, e.g. `base`, `mac`, `work`. Only profiles combine them, so one name can be all three.
 - Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in your dotfiles repo.
 
 ## Getting started
@@ -64,7 +64,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 | `dots config`                              | Edit this machine's config, then validate it                                                               |
 | `dots add <path> --to <configs>`           | Move a file/folder from `$HOME` into configs and link it (warns about secrets, large files)                |
 | `dots new configs <name> [--profile <p>]`  | Create `configs/<name>/`; `--profile` lists it in that profile                                             |
-| `dots new installs <name> [--profile <p>]` | Create `[installs.<name>]` in `dots.toml`; `--profile` lists it                                            |
+| `dots new packages <name> [--profile <p>]` | Create `[packages.<name>]` in `dots.toml`; `--profile` lists it                                            |
 | `dots new setup <name> [--profile <p>]`    | Create `setup/<name>.sh` from a template; `--profile` lists it                                             |
 | `dots unlink [--copy]`                     | Remove dots' links; `--copy` leaves real files                                                             |
 | `dots self-update`                         | Update dots to the latest release (installed with `install.sh` or from Releases)                           |
@@ -84,7 +84,7 @@ dots add ~/.config/foo --to foo            # move the config in, link it back
 dots                                       # commit, push
 ```
 
-`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about configs, installs and setup scripts no profile uses, and about profile configs without a folder.
+`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about configs, packages and setup scripts no profile uses, and about profile configs without a folder.
 
 ## Per-machine settings
 

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/emsrdl/dots/main/schema.json",
   "title": "dots.toml",
-  "description": "dots manifest: profiles pick configs (folders in configs/), installs (package bundles) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
+  "description": "dots manifest: profiles pick configs (folders in configs/), packages (lists per package manager) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,7 +14,7 @@
       }
     },
     "profiles": {
-      "description": "A named set of configs, installs and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
+      "description": "A named set of configs, packages and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -23,8 +23,8 @@
         "$ref": "#/definitions/profile"
       }
     },
-    "installs": {
-      "description": "Package bundles, picked by profiles. The same name may also be configs or a setup script.",
+    "packages": {
+      "description": "Package lists, picked by profiles. The same name may also be configs or a setup script.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -122,8 +122,8 @@
           "description": "Folders in configs/ this profile links.",
           "$ref": "#/definitions/names"
         },
-        "installs": {
-          "description": "[installs.<name>] sections this profile installs.",
+        "packages": {
+          "description": "[packages.<name>] sections this profile installs.",
           "$ref": "#/definitions/names"
         },
         "setup": {

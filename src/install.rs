@@ -1,4 +1,4 @@
-//! Packages of the selected installs, then the selected setup scripts (V10, V16). Dry = print only (V1).
+//! The selected packages, then the selected setup scripts (V10, V16). Dry = print only (V1).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ fn push_unique(dst: &mut Vec<String>, item: &str) {
 impl Plan {
     pub fn collect(m: &Manifest, sel: &Selection, repo: &Path) -> Plan {
         let mut p = Plan::default();
-        for pk in sel.installs.iter().filter_map(|i| m.installs.get(i)) {
+        for pk in sel.packages.iter().filter_map(|i| m.packages.get(i)) {
             for b in &pk.brew {
                 match b.strip_prefix("cask:") {
                     Some(c) => push_unique(&mut p.cask, c),
@@ -552,17 +552,17 @@ mod tests {
     const M: &str = r#"
 [profiles.p]
 configs = ["a", "b"]
-installs = ["a", "b", "i"]
+packages = ["a", "b", "i"]
 setup = ["a"]
-[installs.a]
+[packages.a]
 brew = ["git", "fish", "cask:ghostty"]
 pacman = ["git"]
 apt = ["fish"]
 mise = ["fzf"]
-[installs.b]
+[packages.b]
 brew = ["fish", "bat", "cask:ghostty", "cask:zed"]
 pacman = ["git", "bat"]
-[installs.i]
+[packages.i]
 pacman = ["ghostty"]
 "#;
 

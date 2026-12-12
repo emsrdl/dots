@@ -1,4 +1,4 @@
-//! `dots new configs|installs|setup <name> [--profile <p>]`: create what is
+//! `dots new configs|packages|setup <name> [--profile <p>]`: create what is
 //! missing, list it in a profile; an error only if there is nothing to do.
 
 use std::fs;
@@ -24,9 +24,9 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
             }
             (format!("{CONFIGS_DIR}/{name}/"), dir.exists())
         }
-        Kind::Installs => (
-            format!("[installs.{name}]"),
-            Manifest::parse(&src)?.installs.contains_key(name),
+        Kind::Packages => (
+            format!("[packages.{name}]"),
+            Manifest::parse(&src)?.packages.contains_key(name),
         ),
         Kind::Setup => (
             format!("{SETUP_DIR}/{name}.sh"),
@@ -47,7 +47,7 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
 
     // Every edit first (pure), so a bad profile leaves nothing behind.
     let mut out = src.clone();
-    if kind == Kind::Installs && !exists {
+    if kind == Kind::Packages && !exists {
         out = manifest::add_install(&out, name)?;
     }
     if let Some(p) = profile {

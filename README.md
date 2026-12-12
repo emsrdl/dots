@@ -60,10 +60,10 @@ $ dots link
 [profiles.mac]
 when = { os = "macos" }
 configs = ["mac"]         # configs/mac/ → $HOME
-installs = ["mac"]        # packages below
+packages = ["mac"]        # [packages.mac] below
 setup = ["mac"]           # setup/mac.sh
 
-[installs.mac]
+[packages.mac]
 brew = ["fish", "neovim", "cask:ghostty"]
 ```
 

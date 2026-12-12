@@ -95,7 +95,7 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Create configs, an install or a setup script, and list it in a profile
+    /// Create configs, packages or a setup script, and list it in a profile
     New {
         #[command(subcommand)]
         kind: NewCmd,
@@ -127,8 +127,8 @@ enum Cmd {
 enum NewCmd {
     /// A folder configs/<name>/ whose files are linked into $HOME
     Configs(NewArgs),
-    /// A package bundle [installs.<name>] in dots.toml
-    Installs(NewArgs),
+    /// A package list [packages.<name>] in dots.toml
+    Packages(NewArgs),
     /// A setup script setup/<name>.sh
     Setup(NewArgs),
 }
@@ -209,7 +209,7 @@ fn run() -> Result<()> {
         Cmd::New { kind } => {
             let (kind, a) = match kind {
                 NewCmd::Configs(a) => (Kind::Configs, a),
-                NewCmd::Installs(a) => (Kind::Installs, a),
+                NewCmd::Packages(a) => (Kind::Packages, a),
                 NewCmd::Setup(a) => (Kind::Setup, a),
             };
             cmd_new(&App::load(dir)?, kind, &a.name, a.profile.as_deref())
