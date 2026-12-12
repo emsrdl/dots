@@ -18,6 +18,7 @@ use clap_complete::Shell;
 
 use crate::commands::*;
 use crate::linker::{LinkOpts, OnConflict};
+use crate::manifest::Kind;
 
 #[derive(Parser)]
 #[command(
@@ -78,14 +79,26 @@ enum Cmd {
         #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
         on_conflict: OnConflict,
     },
-    /// Overview of this machine: profiles, modules, links, git
+    /// Overview of this machine: profiles, configs, links, git
     Status,
     /// Check dots.toml and whether linking works on this machine (changes nothing)
     Check,
-    /// Add a config, setup script, or module to the dotfiles repo
+    /// Move a file or folder from $HOME into configs and link it back
     Add {
+        /// File or folder under $HOME
+        #[arg(value_hint = ValueHint::AnyPath)]
+        path: PathBuf,
+        /// Configs to move it into (must be active on this machine)
+        #[arg(short, long, value_name = "CONFIGS")]
+        to: String,
+        /// Skip the large/secret-file confirmation
+        #[arg(long)]
+        force: bool,
+    },
+    /// Create configs, packages or a setup script, and list it in a profile
+    New {
         #[command(subcommand)]
-        what: AddCmd,
+        kind: NewCmd,
     },
     /// Remove the links dots created
     Unlink {
@@ -111,32 +124,22 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum AddCmd {
-    /// Move a file or folder from $HOME into a module and link it back
-    Config {
-        /// File or folder under $HOME
-        #[arg(value_hint = ValueHint::AnyPath)]
-        path: PathBuf,
-        /// Module to move it into (must be active on this machine)
-        #[arg(short, long)]
-        module: String,
-        /// Skip the large/secret-file confirmation
-        #[arg(long)]
-        force: bool,
-    },
-    /// Create setup/<name>.sh for a module or install
-    Setup {
-        /// Module or install the script belongs to
-        name: String,
-    },
-    /// Create a module folder and add it to a profile (default: a new profile of the same name)
-    Module {
-        /// Name of the new module
-        name: String,
-        /// Profile to add it to
-        #[arg(short, long)]
-        profile: Option<String>,
-    },
+enum NewCmd {
+    /// A folder configs/<name>/ whose files are linked into $HOME
+    Configs(NewArgs),
+    /// A package list [packages.<name>] in dots.toml
+    Packages(NewArgs),
+    /// A setup script setup/<name>.sh
+    Setup(NewArgs),
+}
+
+#[derive(Args)]
+struct NewArgs {
+    /// Name, the same as in a profile's list
+    name: String,
+    /// Profile to list it in
+    #[arg(short, long)]
+    profile: Option<String>,
 }
 
 #[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
@@ -202,17 +205,14 @@ fn run() -> Result<()> {
             },
         ),
         Cmd::Status => cmd_status(&App::load(dir)?),
-        Cmd::Add { what } => {
-            let app = App::load(dir)?;
-            match what {
-                AddCmd::Config {
-                    path,
-                    module,
-                    force,
-                } => cmd_add_config(&app, &path, &module, force),
-                AddCmd::Setup { name } => cmd_add_setup(&app, &name),
-                AddCmd::Module { name, profile } => cmd_add_module(&app, &name, profile.as_deref()),
-            }
+        Cmd::Add { path, to, force } => cmd_add(&App::load(dir)?, &path, &to, force),
+        Cmd::New { kind } => {
+            let (kind, a) = match kind {
+                NewCmd::Configs(a) => (Kind::Configs, a),
+                NewCmd::Packages(a) => (Kind::Packages, a),
+                NewCmd::Setup(a) => (Kind::Setup, a),
+            };
+            cmd_new(&App::load(dir)?, kind, &a.name, a.profile.as_deref())
         }
         Cmd::Unlink { dry, copy } => cmd_unlink(&App::load(dir)?, dry.dry, copy),
     }

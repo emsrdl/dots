@@ -3,9 +3,10 @@
 ## How it fits together
 
 - Your **dotfiles repo** (default `~/.files`) is a git repo of your config files, separate from dots itself.
-- A **module** is a folder under `modules/` that mirrors `$HOME`. Every file in it is linked, and it can list packages to install.
-- An **install** is packages and/or a setup script without a folder, e.g. system settings.
-- A **profile** groups modules and installs, e.g. `base`, `mac`, `work`.
+- **Configs** are a folder under `configs/` that mirrors `$HOME`. Every file in it is linked.
+- **Packages** are lists per package manager (`brew`, `pacman`, `apt`, `mise`), in `[packages.<name>]`.
+- A **setup script** (`setup/<name>.sh`) does what packages can't, e.g. change the login shell.
+- A **profile** picks configs, packages and setup scripts, e.g. `base`, `mac`, `work`. Only profiles combine them, so one name can be all three.
 - Each machine picks its profiles, and whether it installs packages, in `dots init`; `dots config` changes that later. Everything else comes from `dots.toml` in your dotfiles repo.
 
 ## Getting started
@@ -23,8 +24,8 @@ Without questions, e.g. in a script: `dots init <url> --profile base --profile m
 **From scratch**
 
 ```bash
-dots init                                  # ~/.files: git, modules/base/, dots.toml, README.md
-dots add config ~/.config/fish -m base     # move a config into ~/.files, link it back
+dots init                                  # ~/.files: git, configs/base/, dots.toml, README.md
+dots add ~/.config/fish --to base          # move a config into ~/.files, link it back
 git -C ~/.files remote add origin git@github.com:you/dotfiles.git
 dots -y                                    # commit and push
 ```
@@ -32,7 +33,7 @@ dots -y                                    # commit and push
 **Coming from GNU Stow** (folders mirroring `$HOME`)
 
 ```bash
-dots init git@github.com:you/dotfiles.git  # moves folders into modules/ (git mv), proposes dots.toml, stops
+dots init git@github.com:you/dotfiles.git  # moves folders into configs/ (git mv), proposes dots.toml, stops
 $EDITOR ~/.files/dots.toml                 # review, commit the move
 dots init                                  # sets up the machine
 ```
@@ -46,43 +47,44 @@ git pull && dots init
 
 dots would take over stow's links to single files, but stow also links whole folders (`~/.config/fish → .files/base/.config/fish`). dots stops at those before changing anything and names them.
 
-**Other layouts** (files at the top of the dotfiles repo, chezmoi, bare repos): move files into a module (`git mv .zshrc .config modules/base/`), or start from scratch and pull the real files in with `dots add config`.
+**Other layouts** (files at the top of the dotfiles repo, chezmoi, bare repos): move files into configs (`git mv .zshrc .config configs/base/`), or start from scratch and pull the real files in with `dots add`.
 
 ## Commands
 
 One command per intent; flags only change how it runs. `dots` syncs but never installs packages; to do both, run `dots && dots install`.
 
-| Command                                  | What it does                                                                                               |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `dots`                                   | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview         |
-| `dots init [url]`                        | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict`                           |
-| `dots install`                           | Packages, then setup scripts. `--dry`                                                                      |
-| `dots link`                              | Links only, no git. `--dry`, `--on-conflict`                                                               |
-| `dots status`                            | Profiles, modules, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
-| `dots check`                             | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing)          |
-| `dots config`                            | Edit this machine's config, then validate it                                                               |
-| `dots add config <path> -m <module>`     | Move a file/folder from `$HOME` into a module and link it (warns about secrets, large files)               |
-| `dots add module <name> [--profile <p>]` | Create `modules/<name>/` and add it to a profile (default: new profile `<name>`)                           |
-| `dots add setup <name>`                  | Create `setup/<name>.sh` from a template                                                                   |
-| `dots unlink [--copy]`                   | Remove dots' links; `--copy` leaves real files                                                             |
-| `dots self-update`                       | Update dots to the latest release (installed with `install.sh` or from Releases)                           |
-| `dots completions <shell>`               | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it)                     |
+| Command                                    | What it does                                                                                               |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `dots`                                     | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview         |
+| `dots init [url]`                          | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict`                           |
+| `dots install`                             | Packages, then setup scripts. `--dry`                                                                      |
+| `dots link`                                | Links only, no git. `--dry`, `--on-conflict`                                                               |
+| `dots status`                              | Profiles, configs, setup scripts, links, git, available update. `-v` lists every link and uncommitted file |
+| `dots check`                               | Check `dots.toml`, show which profile uses what, and whether linking works here (changes nothing)          |
+| `dots config`                              | Edit this machine's config, then validate it                                                               |
+| `dots add <path> --to <configs>`           | Move a file/folder from `$HOME` into configs and link it (warns about secrets, large files)                |
+| `dots new configs <name> [--profile <p>]`  | Create `configs/<name>/`; `--profile` lists it in that profile                                             |
+| `dots new packages <name> [--profile <p>]` | Create `[packages.<name>]` in `dots.toml`; `--profile` lists it                                            |
+| `dots new setup <name> [--profile <p>]`    | Create `setup/<name>.sh` from a template; `--profile` lists it                                             |
+| `dots unlink [--copy]`                     | Remove dots' links; `--copy` leaves real files                                                             |
+| `dots self-update`                         | Update dots to the latest release (installed with `install.sh` or from Releases)                           |
+| `dots completions <shell>`                 | Tab completion script for fish, zsh, bash, elvish or powershell (Homebrew installs it)                     |
 
 `-v` shows everything on any command (every file and link, and the output of git and package managers). `--dir <path>` points any command at another dotfiles repo. `--on-conflict prompt|abort|adopt|restore` decides differing files without asking.
 
 ## Changing dots.toml
 
-No apply step: every `dots` reads `dots.toml`, links new files of active modules and removes links of inactive ones, on each machine at its next run. Packages and setup scripts follow with `dots install`.
+No apply step: every `dots` reads `dots.toml`, links new files of active configs and removes links of inactive ones, on each machine at its next run. Packages and setup scripts follow with `dots install`.
 
-A new module:
+New configs:
 
 ```bash
-dots add module foo --profile base         # modules/foo/ + listed in profile base
-dots add config ~/.config/foo -m foo       # move the config in, link it back
+dots new configs foo --profile base        # configs/foo/ + listed in profile base
+dots add ~/.config/foo --to foo            # move the config in, link it back
 dots                                       # commit, push
 ```
 
-`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about modules or installs no profile uses, profile modules without a folder, and setup scripts that match nothing.
+`dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about configs, packages and setup scripts no profile uses, and about profile configs without a folder.
 
 ## Per-machine settings
 
@@ -91,7 +93,7 @@ Configs are the same on every machine. Differences go in a local file that the s
 - `~/.gitconfig.local` via `[include] path = ~/.gitconfig.local`
 - `~/.config/fish/local.fish` via `test -f …; and source …`
 
-dots leaves them alone, and `dots add config` keeps `local.*` / `*.local` files out of the dotfiles repo.
+dots leaves them alone, and `dots add` keeps `local.*` / `*.local` files out of the dotfiles repo.
 
 ## Shell completion
 
