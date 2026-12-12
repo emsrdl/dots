@@ -605,12 +605,19 @@ fn check_validates_and_tries_linking() {
     assert!(out.contains("windows") && out.contains("by hand"), "{out}");
     assert!(out.contains("not set up yet"), "{out}");
     assert!(out.contains("module `parked` is in no profile"), "{out}");
+    assert!(out.contains("profile") && !out.contains("active"), "{out}");
 
     // set up: active profiles marked, linking verdict
     e.ok(&["init", "--profile", "full", "--no-install"]);
     let out = e.ok(&["check"]);
+    let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap_or("");
+    assert!(out.contains("active  profile"), "{out}");
     assert!(
-        out.contains("● full") && out.contains("Linking on this machine works · 2 ok"),
+        row("full").contains('●') && !row("windows").contains('●'),
+        "{out}"
+    );
+    assert!(
+        out.contains("Linking on this machine works · 2 ok"),
         "{out}"
     );
 
