@@ -1019,13 +1019,14 @@ fn new_creates_what_a_profile_already_lists() {
     let e = Env::with_repo("[profiles.full]\nconfigs = [\"base\"]\n", &["base"]);
     put(
         &e.repo.join("dots.toml"),
-        "[profiles.full]\nconfigs = [\"base\", \"work\"]\npackages = [\"fonts\"]\nsetup = [\"shell\"]\n",
+        "[profiles.full]\nconfigs = [\"base\", \"work\"]\npackages = [\"fonts\", \"tools\"]\nsetup = [\"shell\"]\n",
     );
     let out = e.fail(&["status"]);
     assert!(
         out.contains("create it with `dots new packages fonts`"),
         "{out}"
     );
+    // two tables missing: each can be created, and profiles edited, meanwhile
     for (args, want) in [
         (
             &["new", "packages", "fonts"][..],
@@ -1039,6 +1040,10 @@ fn new_creates_what_a_profile_already_lists() {
             &["new", "setup", "shell", "--profile", "full"][..],
             "Created setup/shell.sh (in profile full)",
         ),
+        (
+            &["new", "packages", "tools"][..],
+            "Created [packages.tools] (in profile full)",
+        ),
     ] {
         let out = e.ok(args);
         assert!(out.contains(want), "{args:?}: {out}");
@@ -1046,6 +1051,19 @@ fn new_creates_what_a_profile_already_lists() {
     assert!(e.manifest().matches("\"work\"").count() == 1, "listed once");
     let out = e.ok(&["status"]);
     assert!(!out.contains("has no"), "{out}");
+
+    // a folder where a script belongs is refused, nothing edited
+    fs::create_dir_all(e.repo.join("setup/dir.sh")).unwrap();
+    let m = e.manifest();
+    let out = e.fail(&["new", "setup", "dir", "--profile", "full"]);
+    assert!(out.contains("exists and is not a file"), "{out}");
+    assert_eq!(e.manifest(), m);
+
+    // an otherwise invalid dots.toml is still rejected before any write
+    put(&e.repo.join("dots.toml"), &format!("ignore = [\"[\"]\n{m}"));
+    let before = snapshot(&e.root);
+    e.fail(&["new", "setup", "loose"]);
+    assert_eq!(snapshot(&e.root), before);
 }
 
 #[test]

@@ -16,8 +16,8 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
     manifest::check_name(kind, name)?;
     let toml = app.repo.join(MANIFEST);
     let src = fs::read_to_string(&toml).with_context(|| format!("reading {}", toml.display()))?;
-    // Unchecked: a profile may list `name` before it exists; that is what we repair.
-    let m = Manifest::parse_unchecked(&src)?;
+    // A profile may list `name` before it exists; that is what we repair.
+    let m = Manifest::parse_for_repair(&src)?;
     let (what, exists) = match kind {
         Kind::Configs => {
             let dir = configs_dir(&app.repo, name);
@@ -27,10 +27,13 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
             (format!("{CONFIGS_DIR}/{name}/"), dir.exists())
         }
         Kind::Packages => (format!("[packages.{name}]"), m.packages.contains_key(name)),
-        Kind::Setup => (
-            format!("{SETUP_DIR}/{name}.sh"),
-            setup_path(&app.repo, name).exists(),
-        ),
+        Kind::Setup => {
+            let path = setup_path(&app.repo, name);
+            if path.exists() && !path.is_file() {
+                bail!("{} exists and is not a file", path.display());
+            }
+            (format!("{SETUP_DIR}/{name}.sh"), path.exists())
+        }
     };
     let listed_in: Vec<&str> = m
         .profiles

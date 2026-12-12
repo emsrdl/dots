@@ -183,14 +183,20 @@ impl When {
 impl Manifest {
     /// Schema-level parse + validation (no filesystem access).
     pub fn parse(src: &str) -> Result<Manifest> {
-        let m = Manifest::parse_unchecked(src)?;
-        m.validate()?;
+        let m = Manifest::parse_for_repair(src)?;
+        m.validate_refs()?;
         Ok(m)
     }
 
-    /// Shape only, without cross-references: for `dots new`, which repairs a
-    /// profile that lists something not yet created.
-    pub fn parse_unchecked(src: &str) -> Result<Manifest> {
+    /// Everything but references: a profile may list packages whose table is
+    /// still missing. For `dots new`, which creates exactly those.
+    pub fn parse_for_repair(src: &str) -> Result<Manifest> {
+        let m = Manifest::from_toml(src)?;
+        m.validate_shape()?;
+        Ok(m)
+    }
+
+    fn from_toml(src: &str) -> Result<Manifest> {
         let raw: Raw = toml::from_str(src)?;
         let mut profiles = BTreeMap::new();
         for (name, p) in raw.profiles {
@@ -227,7 +233,22 @@ impl Manifest {
         Manifest::parse(&src).with_context(invalid)
     }
 
-    fn validate(&self) -> Result<()> {
+    /// Profiles list only packages that have a table.
+    fn validate_refs(&self) -> Result<()> {
+        for (name, p) in &self.profiles {
+            for i in &p.packages {
+                if !self.packages.contains_key(i) {
+                    bail!(
+                        "profile `{name}` lists packages `{i}`, but there is no [packages.{i}] (create it with `dots new packages {i}`)"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Names, package entries and ignore globs.
+    fn validate_shape(&self) -> Result<()> {
         for n in self.profiles.keys().chain(self.packages.keys()) {
             if !valid_name(n) {
                 bail!("invalid name `{n}` (use letters, digits, `-`, `_`)");
@@ -237,13 +258,6 @@ impl Manifest {
             for (kind, list) in [("configs", &p.configs), ("setup script", &p.setup)] {
                 if let Some(bad) = list.iter().find(|n| !valid_name(n)) {
                     bail!("profile `{name}`: invalid {kind} name `{bad}`");
-                }
-            }
-            for i in &p.packages {
-                if !self.packages.contains_key(i) {
-                    bail!(
-                        "profile `{name}` lists packages `{i}`, but there is no [packages.{i}] (create it with `dots new packages {i}`)"
-                    );
                 }
             }
         }
@@ -453,7 +467,7 @@ pub fn check_name(kind: Kind, name: &str) -> Result<()> {
 /// inserts text, so comments and layout stay; it only counts if the result
 /// parses to exactly the old manifest plus `name`.
 pub fn list_in_profile(src: &str, kind: Kind, name: &str, profile: &str) -> Result<String> {
-    let m = Manifest::parse(src)?;
+    let m = Manifest::parse_for_repair(src)?;
     check_name(kind, name)?;
     let mut want = m.clone();
     let prof = want.profiles.get_mut(profile).with_context(|| {
@@ -468,7 +482,7 @@ pub fn list_in_profile(src: &str, kind: Kind, name: &str, profile: &str) -> Resu
     }
     kind.list(prof).push(name.into());
     match append_to_profile(src, profile, key, name) {
-        Some(out) if Manifest::parse(&out).ok().as_ref() == Some(&want) => Ok(out),
+        Some(out) if Manifest::parse_for_repair(&out).ok().as_ref() == Some(&want) => Ok(out),
         _ => bail!(
             "could not edit {MANIFEST} automatically; add \"{name}\" to `{key}` of [profiles.{profile}] by hand"
         ),
@@ -477,8 +491,8 @@ pub fn list_in_profile(src: &str, kind: Kind, name: &str, profile: &str) -> Resu
 
 /// `dots.toml` text with an empty `[packages.<name>]` at the end.
 pub fn add_install(src: &str, name: &str) -> Result<String> {
-    // Unchecked: a profile may already list `name` (the table is what is missing).
-    let m = Manifest::parse_unchecked(src)?;
+    // A profile may already list `name`: the table is what is missing.
+    let m = Manifest::parse_for_repair(src)?;
     check_name(Kind::Packages, name)?;
     if m.packages.contains_key(name) {
         bail!("[packages.{name}] already exists");
@@ -486,7 +500,7 @@ pub fn add_install(src: &str, name: &str) -> Result<String> {
     let out = insert_lines(src, src.len(), &format!("\n[packages.{name}]\n"));
     let mut want = m;
     want.packages.insert(name.into(), Packages::default());
-    match Manifest::parse(&out) {
+    match Manifest::parse_for_repair(&out) {
         Ok(got) if got == want => Ok(out),
         _ => bail!("could not edit {MANIFEST} automatically; add [packages.{name}] by hand"),
     }
@@ -1013,7 +1027,6 @@ pacman = ["ghostty"]
             ),
             (Kind::Setup, "x", "nope", "unknown profile `nope`"),
             (Kind::Configs, "a b", "mac", "invalid configs name"),
-            (Kind::Packages, "gone", "mac", "by hand"),
         ] {
             let e = list_in_profile(src, kind, name, prof)
                 .unwrap_err()
