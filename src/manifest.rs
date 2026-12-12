@@ -270,15 +270,6 @@ impl Manifest {
         Ok(())
     }
 
-    /// Every setup script some profile lists.
-    pub fn all_setup(&self) -> BTreeSet<&str> {
-        self.profiles
-            .values()
-            .flat_map(|p| p.setup.iter())
-            .map(String::as_str)
-            .collect()
-    }
-
     /// Every configs name some profile lists.
     pub fn all_configs(&self) -> BTreeSet<&str> {
         self.profiles

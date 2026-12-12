@@ -639,7 +639,7 @@ fn check_validates_and_tries_linking() {
         put(&e.repo.join("configs").join(d).join(format!(".{d}")), d);
     }
     let out = e.ok(&["check"]);
-    assert!(out.contains("dots.toml is valid · 3 profiles"), "{out}");
+    assert!(out.contains("dots.toml is valid\n"), "{out}");
     assert!(out.contains("windows") && out.contains("by hand"), "{out}");
     assert!(out.contains("not set up yet"), "{out}");
     assert!(out.contains("configs/parked/ is in no profile"), "{out}");

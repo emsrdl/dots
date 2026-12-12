@@ -21,12 +21,8 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     println!(
         "{}",
         ui::done(&format!(
-            "{} is valid · {}, {}, {}, {}",
+            "{} is valid",
             ui::tilde(&repo.join(MANIFEST), &home),
-            ui::count(m.profiles.len(), "profile", "profiles"),
-            ui::count(m.all_configs().len(), "config folder", "config folders"),
-            ui::count(m.packages.len(), "package list", "package lists"),
-            ui::count(m.all_setup().len(), "setup script", "setup scripts"),
         ))
     );
 
