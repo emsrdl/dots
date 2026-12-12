@@ -34,25 +34,40 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         v.extend(p.installs.iter().map(String::as_str));
         v.join(", ")
     };
-    let wn = m
-        .profiles
-        .keys()
-        .map(|k| k.chars().count())
-        .max()
-        .unwrap_or(0);
-    let wu = m
-        .profiles
-        .values()
-        .map(|p| uses(p).chars().count())
-        .max()
-        .unwrap_or(0);
+    let width = |it: &mut dyn Iterator<Item = usize>, head: &str| {
+        it.max().unwrap_or(0).max(head.chars().count())
+    };
+    let wn = width(&mut m.profiles.keys().map(|k| k.chars().count()), "profile");
+    let wu = width(
+        &mut m.profiles.values().map(|p| uses(p).chars().count()),
+        "uses",
+    );
+    // The `active` column only exists once this machine is set up.
+    let active = |cell: &str| {
+        if cfg.is_some() {
+            format!("{cell:^6}  ")
+        } else {
+            String::new()
+        }
+    };
+    println!(
+        "  {}",
+        ui::dim(&format!(
+            "{}{:<wn$}  {:<wu$}  when",
+            active("active"),
+            "profile",
+            "uses"
+        ))
+    );
     for (name, p) in &m.profiles {
-        let mark = if mine.contains(name) { "●" } else { " " };
+        let mark = if mine.contains(name) { "●" } else { "" };
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        println!("  {mark} {name:<wn$}  {:<wu$}  {}", uses(p), ui::dim(&when));
-    }
-    if cfg.is_some() {
-        println!("  {}", ui::dim("● this machine"));
+        println!(
+            "  {}{name:<wn$}  {:<wu$}  {}",
+            active(mark),
+            uses(p),
+            ui::dim(&when)
+        );
     }
 
     let Some(cfg) = cfg else {
