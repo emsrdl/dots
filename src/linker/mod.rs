@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::git;
-use crate::manifest::{Ignore, Manifest, configs_dir};
+use crate::manifest::{CONFIGS_DIR, Ignore, MANIFEST, Manifest, configs_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
 use crate::util;
@@ -247,9 +247,11 @@ impl<'a> Linker<'a> {
     pub fn plan(&self, state: &State) -> Result<Plan> {
         let mut plan = Plan::default();
         let mut desired: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
+        let mut missing = Vec::new();
         for name in self.active {
             // A missing folder is reported by `Manifest::lint`.
             let Some(files) = self.configs_files(name)? else {
+                missing.push(name.as_str());
                 continue;
             };
             for rel in files {
@@ -297,6 +299,17 @@ impl<'a> Linker<'a> {
             } else if state.managed_links.contains(&rel) {
                 plan.forget.push(rel);
             }
+        }
+        // V24: a missing folder (renamed, deleted, typo in dots.toml) must not
+        // read as "remove these links".
+        if !missing.is_empty() && !plan.unlinks.is_empty() {
+            plan.errors.push(format!(
+                "{} would be removed, but {} {} no folder in {CONFIGS_DIR}/ (create {} or fix {MANIFEST})",
+                ui::count(plan.unlinks.len(), "link", "links"),
+                missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", "),
+                if missing.len() == 1 { "has" } else { "have" },
+                if missing.len() == 1 { "it" } else { "them" },
+            ));
         }
         Ok(plan)
     }
@@ -1060,6 +1073,7 @@ mod tests {
         let t = setup(BASIC);
         put(&t.repo.join("configs/extended/.config/a/b/f"), "f");
         put(&t.repo.join("configs/extended/.config/other/keep"), "k");
+        fs::create_dir_all(t.repo.join("configs/base")).unwrap();
         put(&t.home.join(".config/other/mine"), "m");
         t.link();
         assert!(t.home.join(".config/a/b/f").is_symlink());
@@ -1103,6 +1117,7 @@ mod tests {
         let t =
             setup("[profiles.full]\nconfigs = [\"base\"]\n[profiles.off]\nconfigs = [\"off\"]\n");
         put(&t.repo.join("configs/off/.offrc"), "x");
+        fs::create_dir_all(t.repo.join("configs/base")).unwrap();
         symlink(".files/configs/off/.offrc", t.home.join(".offrc")).unwrap();
         assert_eq!(t.link().unlink, 1);
         assert!(!t.home.join(".offrc").exists());

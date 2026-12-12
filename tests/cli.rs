@@ -391,6 +391,32 @@ fn v6_owned_links_elsewhere_in_the_repo_are_repointed() {
 // ------------------------------------------------------------------ V7
 
 #[test]
+fn v24_missing_folder_never_removes_links() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.zshrc"), "z");
+    put(&e.repo.join("configs/extended/.ext"), "x");
+    e.ok(&["link"]);
+    // folder renamed (or a typo in dots.toml): its links must stay
+    fs::rename(e.repo.join("configs/base"), e.repo.join("configs/renamed")).unwrap();
+    let before = snapshot(&e.root);
+    for args in [&["link"][..], &[][..]] {
+        let out = e.fail(args);
+        assert!(
+            out.contains("1 link would be removed, but `base` has no folder in configs/"),
+            "{out}"
+        );
+    }
+    assert_eq!(snapshot(&e.root), before);
+    assert!(is_link(&e.home.join(".zshrc")));
+    // the folder is back; a file deleted from an existing folder still unlinks (V7)
+    fs::rename(e.repo.join("configs/renamed"), e.repo.join("configs/base")).unwrap();
+    fs::remove_dir_all(e.repo.join("configs/extended")).unwrap();
+    fs::create_dir_all(e.repo.join("configs/extended")).unwrap();
+    assert!(e.ok(&["link"]).contains("1 removed"));
+    assert!(is_link(&e.home.join(".zshrc")) && !e.home.join(".ext").exists());
+}
+
+#[test]
 fn v7_profile_switch_unlinks_and_prunes() {
     let e = Env::standard();
     put(&e.repo.join("configs/base/.zshrc"), "z");
