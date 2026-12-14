@@ -50,6 +50,11 @@ pub fn progress(msg: &str) -> Progress {
         return Progress(None);
     }
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
+    let cols = stty(&["size"])
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<usize>().ok())
+        .unwrap_or(80);
+    let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
     eprint!("{} {}", cyan(FRAMES[0]), dim(&format!("{msg}...")));
     let (tx, rx) = mpsc::channel::<()>();
     let h = thread::spawn(move || {

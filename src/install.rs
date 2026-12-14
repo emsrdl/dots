@@ -147,14 +147,23 @@ impl Env<'_> {
         }
     }
 
+    /// `sudo` if privileged steps need it (not root, sudo installed).
+    fn sudo(&self) -> Option<PathBuf> {
+        if self.is_root {
+            None
+        } else {
+            (self.find)("sudo")
+        }
+    }
+
     fn privileged(&self, prog: PathBuf, args: &[&str]) -> Step {
-        match (self.is_root, (self.find)("sudo")) {
-            (false, Some(sudo)) => {
+        match self.sudo() {
+            Some(sudo) => {
                 let mut s = Step::new(sudo, args);
                 s.args.insert(0, prog.display().to_string());
                 s
             }
-            _ => Step::new(prog, args),
+            None => Step::new(prog, args),
         }
     }
 }
@@ -468,6 +477,16 @@ pub fn run(
         }
     }
 
+    let wants = |pkgs: &[String], tool: &str| !pkgs.is_empty() && (env.find)(tool).is_some();
+    if let Some(sudo) = env.sudo()
+        && (wants(&plan.pacman, "pacman") || wants(&plan.apt, "apt-get"))
+    {
+        // Password now, on a clean line; the spinner below would draw over it.
+        if !matches!(x.runner.run(&Step::new(sudo, &["-v"]), false), Ok((0, _))) {
+            x.diag(&ui::warn("sudo failed; package steps may ask again"), "")?;
+        }
+    }
+
     if !plan.pacman.is_empty() {
         match (env.find)("pacman") {
             Some(p) => {
@@ -687,6 +706,7 @@ pacman = ["ghostty"]
             shown,
             vec![
                 "brew bundle --file=-",
+                "sudo -v",
                 "sudo /usr/bin/pacman -S --noconfirm --needed git bat ghostty",
                 "sudo /usr/bin/pacman -S --noconfirm --needed git",
                 "sudo /usr/bin/pacman -S --noconfirm --needed bat",
