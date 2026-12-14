@@ -210,7 +210,7 @@ pub fn self_update() -> Result<()> {
         latest(None)?
     };
     if !newer(&version, VERSION) {
-        println!(
+        outln!(
             "{}",
             ui::done(&format!("dots {VERSION} is the latest version"))
         );
@@ -236,7 +236,7 @@ pub fn self_update() -> Result<()> {
     })();
     let _ = fs::remove_dir_all(&work);
     res?;
-    println!(
+    outln!(
         "{}",
         ui::done(&format!("Updated dots {VERSION} → {version}"))
     );

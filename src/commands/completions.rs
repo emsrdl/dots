@@ -1,13 +1,13 @@
 //! `dots completions <shell>`: tab completion generated from the clap definition.
 
-use std::io::{self, Write};
+use std::io::Write;
 
 use anyhow::Result;
 use clap::{Command, ValueEnum};
 use clap_complete::Shell;
 
 pub fn cmd_completions(shell: Shell, cli: &mut Command) -> Result<()> {
-    let mut out = io::stdout();
+    let mut out = crate::ui::Out;
     clap_complete::generate(shell, cli, "dots", &mut out);
     if shell == Shell::Fish {
         // clap's fish script offers no values for positional arguments.

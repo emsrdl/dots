@@ -1304,3 +1304,21 @@ fn global_dir_flag_works_with_subcommands() {
     e.fail(&["sync"]);
     e.fail(&["--install"]);
 }
+
+#[test]
+fn closed_stdout_drops_output_but_finishes_the_work() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.zshrc"), "z");
+    for args in [&["link"][..], &["status"][..], &["check"][..]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let o = e.cmd(args).stdout(writer).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.success() && !err.contains("panicked"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(e.home.join(".zshrc").is_symlink());
+    assert!(e.ok(&["status"]).contains("1 ok"));
+}

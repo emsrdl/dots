@@ -25,7 +25,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
     } else {
         "not a git repo".into()
     };
-    println!(
+    outln!(
         "{} · {} · {} {}\n",
         git::hostname(),
         Os::current().name(),
@@ -34,7 +34,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
     );
 
     const KEY: usize = 10;
-    let row = |k: &str, v: &str| println!("{}{v}", ui::dim(&format!("{k:<KEY$}")));
+    let row = |k: &str, v: &str| outln!("{}{v}", ui::dim(&format!("{k:<KEY$}")));
     // Long lists wrap at commas, continued under the value, not the key.
     let width = ui::cols().map_or(usize::MAX, |c| c.saturating_sub(KEY));
     let list = |k: &str, items: &[String]| {
@@ -89,14 +89,14 @@ pub fn cmd_status(app: &App) -> Result<()> {
         row("config", &ui::tilde(&config::path(&app.home), &app.home));
         let lines = l.preview(&lp).lines();
         if !lines.is_empty() {
-            println!("\n{}", ui::dim("links"));
+            outln!("\n{}", ui::dim("links"));
             for line in lines {
-                println!("{line}");
+                outln!("{line}");
             }
         }
         if dirty > 0 {
-            println!("\n{}", ui::dim("uncommitted"));
-            print!("{}", ui::indent(&git_status));
+            outln!("\n{}", ui::dim("uncommitted"));
+            out!("{}", ui::indent(&git_status));
         }
     }
     report_plan(&lp);

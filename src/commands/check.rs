@@ -18,7 +18,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     let repo = repo_dir(dir, cfg.as_ref(), &home)?;
     let m = load_manifest(&repo, None)?;
     let mine: &[String] = cfg.as_ref().map_or(&[], |c| &c.profiles);
-    println!(
+    outln!(
         "{}",
         ui::done(&format!(
             "{} is valid",
@@ -67,22 +67,22 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             String::new()
         }
     };
-    println!(
+    outln!(
         "  {}",
         ui::dim(&format!("{}{}when", active("active"), line(&head, 0)))
     );
     for ((name, p), row) in m.profiles.iter().zip(&rows) {
         let mark = if mine.contains(name) { "●" } else { "" };
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        println!("  {}{}{}", active(mark), line(row, 0), ui::dim(&when));
+        outln!("  {}{}{}", active(mark), line(row, 0), ui::dim(&when));
         let height = row.iter().map(Vec::len).max().unwrap_or(1);
         for k in 1..height {
-            println!("  {}{}", active(""), line(row, k).trim_end());
+            outln!("  {}{}", active(""), line(row, k).trim_end());
         }
     }
 
     let Some(cfg) = cfg else {
-        println!(
+        outln!(
             "{}",
             ui::dim("This machine is not set up yet: `dots init` links it")
         );
@@ -98,7 +98,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             ui::count(lp.errors.len(), "problem", "problems")
         );
     }
-    println!(
+    outln!(
         "{}",
         ui::done(&format!(
             "Linking on this machine works · {}",

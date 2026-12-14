@@ -39,7 +39,7 @@ pub fn cmd_init(
         let p = ui::progress(&format!("Cloning {}", short_url(url)));
         git::clone(url, &repo)?;
         drop(p);
-        println!(
+        outln!(
             "{}",
             ui::done(&format!(
                 "Cloned {} to {}",
@@ -54,7 +54,7 @@ pub fn cmd_init(
         fs::write(base.join(".gitkeep"), "")?;
         fs::write(repo.join(MANIFEST), manifest::greenfield_manifest())?;
         fs::write(repo.join("README.md"), manifest::starter_readme())?;
-        println!(
+        outln!(
             "{}",
             ui::done(&format!(
                 "Created {} (git, {CONFIGS_DIR}/base, {MANIFEST}, README.md)",
@@ -116,14 +116,14 @@ pub fn cmd_init(
             move_into_configs(&repo, &names)?;
         }
         util::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
-        println!(
+        outln!(
             "{}",
             ui::done(&format!(
                 "Wrote {MANIFEST} with one profile per config folder: {}",
                 names.join(", ")
             ))
         );
-        println!("\nReview it (and `git status`), then run `dots init` again.");
+        outln!("\nReview it (and `git status`), then run `dots init` again.");
         return Ok(());
     }
 
@@ -151,7 +151,7 @@ pub fn cmd_init(
         .unwrap_or_default();
         if !answer.is_empty() {
             profiles = merge_profiles(profiles, csv(&answer));
-            println!(
+            outln!(
                 "{}",
                 ui::done(&format!("Profiles: {}", profiles.join(", ")))
             );
@@ -197,7 +197,7 @@ pub fn cmd_init(
     if installs {
         app.install(&m, &sel, false)?;
     }
-    println!(
+    outln!(
         "\n{}",
         ui::dim(
             "Next: `dots` to sync · `dots status` for an overview · `dots config` to change profiles"
@@ -218,7 +218,7 @@ fn move_into_configs(repo: &Path, names: &[String]) -> Result<()> {
                 .with_context(|| format!("moving {n}/ to {to}/"))?;
         }
     }
-    println!(
+    outln!(
         "{}",
         ui::done(&format!("Moved {} into {CONFIGS_DIR}/", names.join(", ")))
     );

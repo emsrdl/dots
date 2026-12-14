@@ -1,7 +1,7 @@
 //! Terminal output (I.output): one line per result, details only on change, `-v` for everything.
 
 use std::env;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -294,6 +294,34 @@ pub fn indent(block: &str) -> String {
         .lines()
         .map(|l| format!("  {l}\n"))
         .collect::<String>()
+}
+
+// ---------------------------------------------------------------- stdout
+
+/// Stdout whose reader may be gone (`dots status | head`): writes to a closed
+/// pipe are dropped, so a command never stops halfway because nobody reads.
+pub struct Out;
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        unless_closed(io::stdout().write(buf), buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        unless_closed(io::stdout().flush(), ())
+    }
+}
+
+fn unless_closed<T>(r: io::Result<T>, dropped: T) -> io::Result<T> {
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(dropped),
+        r => r,
+    }
+}
+
+/// Backs `out!`/`outln!`: `out!` without its panic when stdout fails.
+pub fn out(args: std::fmt::Arguments) {
+    let _ = Out.write_fmt(args);
 }
 
 // ---------------------------------------------------------------- TTY / ANSI
