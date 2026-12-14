@@ -1,4 +1,4 @@
-/// `out!`/`outln!` through `ui::Out`: a closed stdout drops the output
+/// `print!`/`println!` through `ui::Out`: a closed stdout drops the output
 /// instead of panicking halfway through a command.
 macro_rules! out {
     ($($t:tt)*) => { $crate::ui::out(format_args!($($t)*)) };

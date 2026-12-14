@@ -186,14 +186,14 @@ impl Io<'_> {
             k => keys.contains(k).then_some(k),
         };
         if self.raw
-            && let Some(saved) = stty(&["-g"])
-            && stty(&["raw", "-echo"]).is_some()
+            && let Some(saved) = stty(&["-g"], Stdio::inherit())
+            && stty(&["raw", "-echo"], Stdio::inherit()).is_some()
         {
             let key = write!(self.err, "{} ", ask(question))
                 .and_then(|()| self.err.flush())
                 .map_err(Into::into)
                 .and_then(|()| self.raw_key(pick));
-            stty(&[saved.trim()]);
+            stty(&[saved.trim()], Stdio::inherit());
             match key {
                 Ok(k) => writeln!(self.err, "{k}")?,
                 Err(_) => writeln!(self.err)?,
@@ -244,21 +244,19 @@ impl Io<'_> {
     }
 }
 
-/// `stty <args>` on the inherited stdin (the terminal); its output, `None` on failure.
-fn stty(args: &[&str]) -> Option<String> {
-    let out = Command::new("stty")
-        .args(args)
-        .stdin(Stdio::inherit())
-        .output()
-        .ok()?;
+/// `stty <args>` on `tty` (its stdin); its output, `None` on failure.
+fn stty(args: &[&str], tty: Stdio) -> Option<String> {
+    let out = Command::new("stty").args(args).stdin(tty).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Width of the controlling terminal; `None` if it can't be read.
+/// Width of the controlling terminal, even with stdin redirected; `None` if
+/// it can't be read.
 fn term_cols() -> Option<usize> {
-    stty(&["size"])
+    let tty = std::fs::File::open("/dev/tty").ok()?;
+    stty(&["size"], tty.into())
         .and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
         .filter(|&c| c > 0)
 }
@@ -319,9 +317,11 @@ fn unless_closed<T>(r: io::Result<T>, dropped: T) -> io::Result<T> {
     }
 }
 
-/// Backs `out!`/`outln!`: `out!` without its panic when stdout fails.
+/// Backs `out!`/`outln!`: `print!`, except that a closed pipe is not an error.
 pub fn out(args: std::fmt::Arguments) {
-    let _ = Out.write_fmt(args);
+    if let Err(e) = Out.write_fmt(args) {
+        panic!("failed printing to stdout: {e}");
+    }
 }
 
 // ---------------------------------------------------------------- TTY / ANSI
