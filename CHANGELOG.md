@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/emsrdl/dots/compare/v0.7.0...v0.8.0) (2026-12-14)
+
+
+### Features
+
+* animated progress for slow steps ([#38](https://github.com/emsrdl/dots/issues/38)) ([331322e](https://github.com/emsrdl/dots/commit/331322ed7f4546883db499b18aa765573e96d08d))
+
 ## [0.7.0](https://github.com/emsrdl/dots/compare/v0.6.0...v0.7.0) (2026-12-12)
 
 
