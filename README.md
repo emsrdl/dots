@@ -33,7 +33,7 @@ When an app has replaced a link with a different file, dots shows the diff and a
 ```console
 $ dots link
 ! ~/.config/zed/settings.json differs from the repo
-  --- repo/modules/base/.config/zed/settings.json
+  --- repo/configs/base/.config/zed/settings.json
   +++ ~/.config/zed/settings.json
   @@ -1,4 +1,4 @@
    {
@@ -51,17 +51,19 @@ $ dots link
 ```
 ~/.files/
 ├── dots.toml                         profiles, packages
-├── modules/base/.config/fish/…       → ~/.config/fish/…
-├── modules/mac/.config/ghostty/…     → ~/.config/ghostty/…
+├── configs/base/.config/fish/…       → ~/.config/fish/…
+├── configs/mac/.config/ghostty/…     → ~/.config/ghostty/…
 └── setup/mac.sh                      apply() / check() for the rest
 ```
 
 ```toml
 [profiles.mac]
 when = { os = "macos" }
-modules = ["mac"]
+configs = ["mac"]         # configs/mac/ → $HOME
+packages = ["mac"]        # [packages.mac] below
+setup = ["mac"]           # setup/mac.sh
 
-[modules.mac]
+[packages.mac]
 brew = ["fish", "neovim", "cask:ghostty"]
 ```
 
@@ -85,7 +87,7 @@ Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), `mise
 ```bash
 dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
 dots init                                   # or start a fresh ~/.files
-dots add config ~/.config/fish -m base      # bring a config in
+dots add ~/.config/fish --to base           # bring a config in
 dots                                        # daily sync
 ```
 
@@ -100,7 +102,7 @@ More in the [Guide](docs/guide.md) (how it fits together, moving from GNU Stow, 
 | Packages & setup | built in                        | –        | scripts    | bootstrap     |
 | Conflicts        | diff, adopt or restore + backup | abort    | diff/merge | git           |
 
-No templating and no secret encryption, on purpose: give a machine its own module or source a local file instead. If you need templates or encrypted secrets, use chezmoi.
+No templating and no secret encryption, on purpose: give a machine its own configs or source a local file instead. If you need templates or encrypted secrets, use chezmoi.
 
 ## Contributing
 

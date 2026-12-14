@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use super::{load_manifest, repo_dir, report_plan, select};
 use crate::config::Config;
 use crate::linker::Linker;
-use crate::manifest::{self, MANIFEST};
+use crate::manifest::MANIFEST;
 use crate::{state, ui, util};
 
 /// Read-only; works before `dots init` (then without the linking part).
@@ -21,38 +21,57 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     println!(
         "{}",
         ui::done(&format!(
-            "{} is valid · {}, {}, {}",
+            "{} is valid",
             ui::tilde(&repo.join(MANIFEST), &home),
-            ui::count(m.profiles.len(), "profile", "profiles"),
-            ui::count(m.all_modules().len(), "module", "modules"),
-            ui::count(m.installs.len(), "install", "installs"),
         ))
     );
 
-    let uses = |p: &manifest::Profile| {
-        let mut v: Vec<&str> = p.modules.iter().map(String::as_str).collect();
-        v.extend(p.installs.iter().map(String::as_str));
-        v.join(", ")
+    // One row per profile: name, its configs, packages and setup scripts.
+    let head = ["profile", "configs", "packages", "setup"].map(String::from);
+    let rows: Vec<[String; 4]> = m
+        .profiles
+        .iter()
+        .map(|(name, p)| {
+            [
+                name.clone(),
+                p.configs.join(", "),
+                p.packages.join(", "),
+                p.setup.join(", "),
+            ]
+        })
+        .collect();
+    let widths: Vec<usize> = (0..4)
+        .map(|i| {
+            rows.iter()
+                .chain([&head])
+                .map(|r| r[i].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[String; 4]| -> String {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}  "))
+            .collect()
     };
-    let wn = m
-        .profiles
-        .keys()
-        .map(|k| k.chars().count())
-        .max()
-        .unwrap_or(0);
-    let wu = m
-        .profiles
-        .values()
-        .map(|p| uses(p).chars().count())
-        .max()
-        .unwrap_or(0);
-    for (name, p) in &m.profiles {
-        let mark = if mine.contains(name) { "●" } else { " " };
+    // The `active` column only exists once this machine is set up.
+    let active = |cell: &str| {
+        if cfg.is_some() {
+            format!("{cell:^6}  ")
+        } else {
+            String::new()
+        }
+    };
+    println!(
+        "  {}",
+        ui::dim(&format!("{}{}when", active("active"), line(&head)))
+    );
+    for ((name, p), row) in m.profiles.iter().zip(&rows) {
+        let mark = if mine.contains(name) { "●" } else { "" };
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        println!("  {mark} {name:<wn$}  {:<wu$}  {}", uses(p), ui::dim(&when));
-    }
-    if cfg.is_some() {
-        println!("  {}", ui::dim("● this machine"));
+        println!("  {}{}{}", active(mark), line(row), ui::dim(&when));
     }
 
     let Some(cfg) = cfg else {
@@ -64,7 +83,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     };
     let sel = select(&m, &cfg.profiles, &home)?;
     let st = state::State::load(&home)?;
-    let lp = Linker::new(&home, &repo, &m, &sel.modules).plan(&st)?;
+    let lp = Linker::new(&home, &repo, &m, &sel.configs).plan(&st)?;
     report_plan(&lp);
     if !lp.errors.is_empty() {
         bail!(

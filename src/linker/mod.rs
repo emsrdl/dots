@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::git;
-use crate::manifest::{Ignore, Manifest, module_dir};
+use crate::manifest::{CONFIGS_DIR, Ignore, MANIFEST, Manifest, configs_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
 use crate::util;
@@ -197,7 +197,7 @@ mod add;
 use crate::ui::tilde_rel as tilde;
 
 impl<'a> Linker<'a> {
-    /// `active`: modules selected by this machine's profiles.
+    /// `active`: configs selected by this machine's profiles.
     pub fn new(
         home: &'a Path,
         repo: &'a Path,
@@ -223,9 +223,9 @@ impl<'a> Linker<'a> {
         fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) && self.owned(p)
     }
 
-    /// Files of a module, relative to its root. `None` if the dir is missing.
-    fn module_files(&self, name: &str) -> Result<Option<Vec<PathBuf>>> {
-        let root = module_dir(self.repo, name);
+    /// Files of configs `name`, relative to their root. `None` if the dir is missing.
+    fn configs_files(&self, name: &str) -> Result<Option<Vec<PathBuf>>> {
+        let root = configs_dir(self.repo, name);
         if !root.is_dir() {
             return Ok(None);
         }
@@ -236,7 +236,7 @@ impl<'a> Linker<'a> {
 
     fn inactive(&self) -> Vec<&str> {
         self.manifest
-            .all_modules()
+            .all_configs()
             .into_iter()
             .filter(|m| !self.active.iter().any(|a| a == m))
             .collect()
@@ -247,20 +247,22 @@ impl<'a> Linker<'a> {
     pub fn plan(&self, state: &State) -> Result<Plan> {
         let mut plan = Plan::default();
         let mut desired: BTreeMap<PathBuf, (String, PathBuf)> = BTreeMap::new();
+        let mut missing = Vec::new();
         for name in self.active {
             // A missing folder is reported by `Manifest::lint`.
-            let Some(files) = self.module_files(name)? else {
+            let Some(files) = self.configs_files(name)? else {
+                missing.push(name.as_str());
                 continue;
             };
             for rel in files {
                 if let Some((other, _)) = desired.get(&rel) {
                     plan.errors.push(format!(
-                        "{}: provided by both modules `{other}` and `{name}`",
+                        "{}: provided by both configs `{other}` and `{name}`",
                         tilde(&rel)
                     ));
                     continue;
                 }
-                let src = module_dir(self.repo, name).join(&rel);
+                let src = configs_dir(self.repo, name).join(&rel);
                 desired.insert(rel, (name.clone(), src));
             }
         }
@@ -277,7 +279,7 @@ impl<'a> Linker<'a> {
         }
 
         // V7: stale = tracked but no longer desired; on first run (empty
-        // state) also consider every inactive module's files.
+        // state) also consider every inactive configs' files.
         let mut stale: BTreeSet<PathBuf> = state
             .managed_links
             .iter()
@@ -286,7 +288,7 @@ impl<'a> Linker<'a> {
             .collect();
         if state.managed_links.is_empty() {
             for name in self.inactive() {
-                if let Some(files) = self.module_files(name)? {
+                if let Some(files) = self.configs_files(name)? {
                     stale.extend(files.into_iter().filter(|r| !desired.contains_key(r)));
                 }
             }
@@ -297,6 +299,17 @@ impl<'a> Linker<'a> {
             } else if state.managed_links.contains(&rel) {
                 plan.forget.push(rel);
             }
+        }
+        // V24: a missing folder (renamed, deleted, typo in dots.toml) must not
+        // read as "remove these links".
+        if !missing.is_empty() && !plan.unlinks.is_empty() {
+            plan.errors.push(format!(
+                "{} would be removed, but {} {} no folder in {CONFIGS_DIR}/ (create {} or fix {MANIFEST})",
+                ui::count(plan.unlinks.len(), "link", "links"),
+                missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", "),
+                if missing.len() == 1 { "has" } else { "have" },
+                if missing.len() == 1 { "it" } else { "them" },
+            ));
         }
         Ok(plan)
     }
@@ -845,22 +858,22 @@ mod tests {
 
         fn active(&self, m: &Manifest, profiles: &[&str]) -> Vec<String> {
             let p: Vec<String> = profiles.iter().map(|s| s.to_string()).collect();
-            m.select(&p).unwrap().modules
+            m.select(&p).unwrap().configs
         }
     }
 
-    const BASIC: &str = "[profiles.min]\nmodules = [\"base\"]\n[profiles.full]\nmodules = [\"base\", \"extended\"]\n";
+    const BASIC: &str = "[profiles.min]\nconfigs = [\"base\"]\n[profiles.full]\nconfigs = [\"base\", \"extended\"]\n";
 
     #[test]
     fn creates_absolute_links_then_is_idempotent() {
         let t = setup(BASIC);
-        put(&t.repo.join("modules/base/.zshrc"), "z");
-        put(&t.repo.join("modules/base/.config/fish/config.fish"), "f");
+        put(&t.repo.join("configs/base/.zshrc"), "z");
+        put(&t.repo.join("configs/base/.config/fish/config.fish"), "f");
         let c = t.link();
         assert_eq!(c.create, 2);
         let l = fs::read_link(t.home.join(".config/fish/config.fish")).unwrap();
         assert!(l.is_absolute());
-        assert_eq!(l, t.repo.join("modules/base/.config/fish/config.fish"));
+        assert_eq!(l, t.repo.join("configs/base/.config/fish/config.fish"));
         assert_eq!(t.state().managed_links.len(), 2);
         let c = t.link();
         assert_eq!((c.ok, c.create), (2, 0));
@@ -869,24 +882,24 @@ mod tests {
     #[test]
     fn normalizes_relative_stow_links() {
         let t = setup(BASIC);
-        put(&t.repo.join("modules/base/.config/tmux/tmux.conf"), "t");
+        put(&t.repo.join("configs/base/.config/tmux/tmux.conf"), "t");
         fs::create_dir_all(t.home.join(".config/tmux")).unwrap();
         symlink(
-            "../../.files/modules/base/.config/tmux/tmux.conf",
+            "../../.files/configs/base/.config/tmux/tmux.conf",
             t.home.join(".config/tmux/tmux.conf"),
         )
         .unwrap();
         assert_eq!(t.link().normalize, 1);
         assert_eq!(
             fs::read_link(t.home.join(".config/tmux/tmux.conf")).unwrap(),
-            t.repo.join("modules/base/.config/tmux/tmux.conf")
+            t.repo.join("configs/base/.config/tmux/tmux.conf")
         );
     }
 
     #[test]
     fn heals_identical_files_noninteractively() {
         let t = setup(BASIC);
-        put(&t.repo.join("modules/base/.gitconfig"), "same");
+        put(&t.repo.join("configs/base/.gitconfig"), "same");
         put(&t.home.join(".gitconfig"), "same");
         assert_eq!(t.link().heal, 1);
         assert!(
@@ -902,37 +915,37 @@ mod tests {
         type Arrange = fn(&T);
         let cases: Vec<(&str, Arrange)> = vec![
             ("foreign symlink", |t: &T| {
-                put(&t.repo.join("modules/base/.b"), "b");
+                put(&t.repo.join("configs/base/.b"), "b");
                 symlink("/etc/hosts", t.home.join(".b")).unwrap();
             }),
             ("provided by both", |t: &T| {
-                put(&t.repo.join("modules/base/.dup"), "1");
-                put(&t.repo.join("modules/extended/.dup"), "2");
+                put(&t.repo.join("configs/base/.dup"), "1");
+                put(&t.repo.join("configs/extended/.dup"), "2");
             }),
             ("is a directory", |t: &T| {
-                put(&t.repo.join("modules/base/.d"), "x");
+                put(&t.repo.join("configs/base/.d"), "x");
                 fs::create_dir_all(t.home.join(".d")).unwrap();
             }),
             ("not a directory", |t: &T| {
-                put(&t.repo.join("modules/base/.n/inner"), "x");
+                put(&t.repo.join("configs/base/.n/inner"), "x");
                 put(&t.home.join(".n"), "file");
             }),
             ("folded directory", |t: &T| {
-                put(&t.repo.join("modules/base/.config/nvim/init.lua"), "x");
+                put(&t.repo.join("configs/base/.config/nvim/init.lua"), "x");
                 fs::create_dir_all(t.home.join(".config")).unwrap();
                 symlink(
-                    t.repo.join("modules/base/.config/nvim"),
+                    t.repo.join("configs/base/.config/nvim"),
                     t.home.join(".config/nvim"),
                 )
                 .unwrap();
             }),
             ("inside the repo", |t: &T| {
-                put(&t.repo.join("modules/base/.files/x"), "x")
+                put(&t.repo.join("configs/base/.files/x"), "x")
             }),
         ];
         for (needle, arrange) in cases {
             let t = setup(BASIC);
-            put(&t.repo.join("modules/base/.a"), "a"); // would be created
+            put(&t.repo.join("configs/base/.a"), "a"); // would be created
             arrange(&t);
             let before = snapshot(t.tmp.path());
             let (r, _) = t.run(&["full"], LinkOpts::default(), "", false);
@@ -944,10 +957,10 @@ mod tests {
 
     fn conflicts(t: &T, names: &[&str]) {
         for n in names {
-            put(&t.repo.join(format!("modules/base/{n}")), "repo\n");
+            put(&t.repo.join(format!("configs/base/{n}")), "repo\n");
             put(&t.home.join(n), "home\n");
         }
-        put(&t.repo.join("modules/base/.new"), "n"); // would be created
+        put(&t.repo.join("configs/base/.new"), "n"); // would be created
     }
 
     #[test]
@@ -980,7 +993,7 @@ mod tests {
         assert!(out.contains("-repo") && out.contains("+home"), "{out}");
         // adopt: repo takes home content, target is a link
         assert_eq!(
-            fs::read_to_string(t.repo.join("modules/base/.a")).unwrap(),
+            fs::read_to_string(t.repo.join("configs/base/.a")).unwrap(),
             "home\n"
         );
         assert!(t.home.join(".a").is_symlink());
@@ -1021,7 +1034,7 @@ mod tests {
         };
         t.run(&["full"], opts, "", false).0.unwrap();
         assert_eq!(
-            fs::read_to_string(t.repo.join("modules/base/.q")).unwrap(),
+            fs::read_to_string(t.repo.join("configs/base/.q")).unwrap(),
             "home\n"
         );
     }
@@ -1030,13 +1043,13 @@ mod tests {
     fn dry_run_is_read_only() {
         let t = setup(BASIC);
         conflicts(&t, &[".c"]);
-        put(&t.repo.join("modules/base/.same"), "s");
+        put(&t.repo.join("configs/base/.same"), "s");
         put(&t.home.join(".same"), "s");
-        put(&t.repo.join("modules/extended/.ext"), "e");
+        put(&t.repo.join("configs/extended/.ext"), "e");
         t.link_with_input("full", "s\n");
         // now make `.ext` stale and add a relative link to normalize
-        put(&t.repo.join("modules/base/.rel"), "r");
-        symlink(".files/modules/base/.rel", t.home.join(".rel")).unwrap();
+        put(&t.repo.join("configs/base/.rel"), "r");
+        symlink(".files/configs/base/.rel", t.home.join(".rel")).unwrap();
         let before = snapshot(t.tmp.path());
         let opts = LinkOpts {
             dry: true,
@@ -1058,8 +1071,9 @@ mod tests {
     #[test]
     fn stale_unlink_prunes_but_keeps_config() {
         let t = setup(BASIC);
-        put(&t.repo.join("modules/extended/.config/a/b/f"), "f");
-        put(&t.repo.join("modules/extended/.config/other/keep"), "k");
+        put(&t.repo.join("configs/extended/.config/a/b/f"), "f");
+        put(&t.repo.join("configs/extended/.config/other/keep"), "k");
+        fs::create_dir_all(t.repo.join("configs/base")).unwrap();
         put(&t.home.join(".config/other/mine"), "m");
         t.link();
         assert!(t.home.join(".config/a/b/f").is_symlink());
@@ -1074,7 +1088,7 @@ mod tests {
     #[test]
     fn never_deletes_foreign_links() {
         let t = setup(BASIC);
-        put(&t.repo.join("modules/base/.ok"), "o");
+        put(&t.repo.join("configs/base/.ok"), "o");
         t.link();
         // a tracked path that has since become a foreign link / regular file
         let mut st = t.state();
@@ -1099,11 +1113,12 @@ mod tests {
     }
 
     #[test]
-    fn first_run_unlinks_inactive_modules() {
+    fn first_run_unlinks_inactive_configs() {
         let t =
-            setup("[profiles.full]\nmodules = [\"base\"]\n[profiles.off]\nmodules = [\"off\"]\n");
-        put(&t.repo.join("modules/off/.offrc"), "x");
-        symlink(".files/modules/off/.offrc", t.home.join(".offrc")).unwrap();
+            setup("[profiles.full]\nconfigs = [\"base\"]\n[profiles.off]\nconfigs = [\"off\"]\n");
+        put(&t.repo.join("configs/off/.offrc"), "x");
+        fs::create_dir_all(t.repo.join("configs/base")).unwrap();
+        symlink(".files/configs/off/.offrc", t.home.join(".offrc")).unwrap();
         assert_eq!(t.link().unlink, 1);
         assert!(!t.home.join(".offrc").exists());
     }
@@ -1111,18 +1126,18 @@ mod tests {
     #[test]
     fn ignore_globs_are_respected() {
         let t =
-            setup("ignore = [\"README.md\", \"skip\"]\n[profiles.full]\nmodules = [\"base\"]\n");
-        put(&t.repo.join("modules/base/README.md"), "r");
-        put(&t.repo.join("modules/base/.DS_Store"), "d");
-        put(&t.repo.join("modules/base/.config/skip/x"), "x");
-        put(&t.repo.join("modules/base/.keep"), "k");
+            setup("ignore = [\"README.md\", \"skip\"]\n[profiles.full]\nconfigs = [\"base\"]\n");
+        put(&t.repo.join("configs/base/README.md"), "r");
+        put(&t.repo.join("configs/base/.DS_Store"), "d");
+        put(&t.repo.join("configs/base/.config/skip/x"), "x");
+        put(&t.repo.join("configs/base/.keep"), "k");
         assert_eq!(t.link().create, 1);
     }
 
     #[test]
     fn add_moves_into_active_module_only() {
         let t = setup(
-            "[profiles.full]\nmodules = [\"base\", \"shell\"]\n[profiles.off]\nmodules = [\"work\"]\n",
+            "[profiles.full]\nconfigs = [\"base\", \"shell\"]\n[profiles.off]\nconfigs = [\"work\"]\n",
         );
         put(&t.home.join(".config/fish/config.fish"), "fish");
         put(&t.home.join(".config/fish/functions/f.fish"), "fn");
@@ -1139,7 +1154,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&link).unwrap(), "fn");
         assert_eq!(
             fs::read_link(&link).unwrap(),
-            t.repo.join("modules/shell/.config/fish/functions/f.fish")
+            t.repo.join("configs/shell/.config/fish/functions/f.fish")
         );
         assert_eq!(t.state().managed_links.len(), 2);
         // a subsequent link run sees everything as ok
@@ -1148,11 +1163,11 @@ mod tests {
 
     #[test]
     fn add_refusals() {
-        let t = setup("[profiles.full]\nmodules = [\"base\"]\n");
+        let t = setup("[profiles.full]\nconfigs = [\"base\"]\n");
         put(&t.tmp.path().join("outside"), "o");
         assert!(t.add("../outside", "base", false).is_err());
 
-        put(&t.repo.join("modules/base/.managed"), "m");
+        put(&t.repo.join("configs/base/.managed"), "m");
         t.link();
         let e = t.add(".managed", "base", false).unwrap_err();
         assert!(e.to_string().contains("already managed"));
@@ -1161,7 +1176,7 @@ mod tests {
         assert!(t.add(".ext", "base", false).is_err());
 
         put(&t.home.join(".dup"), "home");
-        put(&t.repo.join("modules/base/.dup"), "repo");
+        put(&t.repo.join("configs/base/.dup"), "repo");
         let e = t.add(".dup", "base", false).unwrap_err();
         assert!(format!("{e:#}").contains("already present"));
         assert_eq!(fs::read_to_string(t.home.join(".dup")).unwrap(), "home");

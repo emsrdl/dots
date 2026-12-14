@@ -2,19 +2,19 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/emsrdl/dots/main/schema.json",
   "title": "dots.toml",
-  "description": "dots manifest: profiles pick modules (folders in modules/) and installs (packages only). https://github.com/emsrdl/dots",
+  "description": "dots manifest: profiles pick configs (folders in configs/), packages (lists per package manager) and setup scripts (setup/<name>.sh). https://github.com/emsrdl/dots",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "ignore": {
-      "description": "Extra glob patterns never linked, matched against the path inside a module or any path component. Always ignored: .git, .gitkeep, .DS_Store.",
+      "description": "Extra glob patterns never linked, matched against the path inside configs or any path component. Always ignored: .git, .gitkeep, .DS_Store.",
       "type": "array",
       "items": {
         "type": "string"
       }
     },
     "profiles": {
-      "description": "A named set of modules and installs. Each machine lists its profiles in ~/.config/dots/config.toml.",
+      "description": "A named set of configs, packages and setup scripts. Each machine lists its profiles in ~/.config/dots/config.toml.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -23,18 +23,8 @@
         "$ref": "#/definitions/profile"
       }
     },
-    "modules": {
-      "description": "Packages for a module. The module itself is the folder modules/<name>/; a section is only needed for packages.",
-      "type": "object",
-      "propertyNames": {
-        "$ref": "#/definitions/name"
-      },
-      "additionalProperties": {
-        "$ref": "#/definitions/packages"
-      }
-    },
-    "installs": {
-      "description": "Packages without a folder (e.g. a desktop environment). A name is either a module or an install. Setup script: setup/<name>.sh.",
+    "packages": {
+      "description": "Package lists, picked by profiles. The same name may also be configs or a setup script.",
       "type": "object",
       "propertyNames": {
         "$ref": "#/definitions/name"
@@ -128,12 +118,16 @@
             }
           ]
         },
-        "modules": {
-          "description": "Folders in modules/ this profile links.",
+        "configs": {
+          "description": "Folders in configs/ this profile links.",
           "$ref": "#/definitions/names"
         },
-        "installs": {
-          "description": "[installs.<name>] sections this profile installs.",
+        "packages": {
+          "description": "[packages.<name>] sections this profile installs.",
+          "$ref": "#/definitions/names"
+        },
+        "setup": {
+          "description": "Setup scripts setup/<name>.sh this profile runs on `dots install`, after all packages.",
           "$ref": "#/definitions/names"
         }
       }

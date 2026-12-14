@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.7.0](https://github.com/emsrdl/dots/compare/v0.6.0...v0.7.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* `modules/` → `configs/`, profile key `modules` → `configs`, `[modules.x]` / `[installs.x]` → `[packages.x]`, setup scripts listed under profile `setup`; `dots add config -m` → `dots add --to`, `dots add module|setup` → `dots new configs|setup`.
+
+### Features
+
+* split configs, packages and setup; dots add --to and dots new ([#36](https://github.com/emsrdl/dots/issues/36)) ([93061e6](https://github.com/emsrdl/dots/commit/93061e6c994280578471b541bce667aae8f1f44a))
+
+
+### Bug Fixes
+
+* column heads in dots check instead of a legend row ([#34](https://github.com/emsrdl/dots/issues/34)) ([e253f51](https://github.com/emsrdl/dots/commit/e253f5157067fa8f0382624ba9e0a000db5ba298))
+
 ## [0.6.0](https://github.com/emsrdl/dots/compare/v0.5.1...v0.6.0) (2026-12-10)
 
 ### Features

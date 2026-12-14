@@ -9,7 +9,7 @@ use super::{App, load_manifest, print_link, repo_dir, with_terminal};
 use crate::config::{self, Config};
 use crate::git::{self, Git};
 use crate::linker::{LinkOpts, OnConflict};
-use crate::manifest::{self, MANIFEST, MODULES_DIR, module_dir};
+use crate::manifest::{self, CONFIGS_DIR, MANIFEST, configs_dir};
 use crate::ui;
 use crate::util::{self, Os};
 
@@ -48,7 +48,7 @@ pub fn cmd_init(
             ))
         );
     } else if !repo.exists() {
-        let base = module_dir(&repo, "base");
+        let base = configs_dir(&repo, "base");
         fs::create_dir_all(&base)?;
         Git::new(&repo).init()?;
         fs::write(base.join(".gitkeep"), "")?;
@@ -57,7 +57,7 @@ pub fn cmd_init(
         println!(
             "{}",
             ui::done(&format!(
-                "Created {} (git, {MODULES_DIR}/base, {MANIFEST}, README.md)",
+                "Created {} (git, {CONFIGS_DIR}/base, {MANIFEST}, README.md)",
                 ui::tilde(&repo, &home)
             ))
         );
@@ -66,8 +66,8 @@ pub fn cmd_init(
     }
 
     if !repo.join(MANIFEST).exists() {
-        let found = manifest::find_modules(&repo);
-        let (names, under_modules) = (found.names, found.under_modules);
+        let found = manifest::find_configs(&repo);
+        let (names, under_configs) = (found.names, found.under_configs);
         let skipped = (!found.skipped.is_empty()).then(|| {
             let verb = if found.skipped.len() == 1 {
                 "has"
@@ -101,22 +101,25 @@ pub fn cmd_init(
                 );
             }
             bail!(
-                "no module folders in {0}{why}. dots links folders in {MODULES_DIR}/ that mirror $HOME, e.g. {MODULES_DIR}/base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `mkdir -p {0}/{MODULES_DIR}/base && git -C {0} mv .zshrc .config {MODULES_DIR}/base/`), then run `dots init` again",
+                "no config folders in {0}{why}. dots links folders in {CONFIGS_DIR}/ that mirror $HOME, e.g. {CONFIGS_DIR}/base/.config/fish/config.fish → ~/.config/fish/config.fish. Move your files into one (e.g. `mkdir -p {0}/{CONFIGS_DIR}/base && git -C {0} mv .zshrc .config {CONFIGS_DIR}/base/`), then run `dots init` again",
                 repo.display()
             );
         }
         if let Some(s) = skipped {
-            eprintln!("{}", ui::warn(&format!("left in place, not modules: {s}")));
+            eprintln!(
+                "{}",
+                ui::warn(&format!("left in place, not config folders: {s}"))
+            );
         }
         let src = manifest::infer_manifest(&names)?;
-        if !under_modules {
-            move_into_modules(&repo, &names)?;
+        if !under_configs {
+            move_into_configs(&repo, &names)?;
         }
         util::write_atomic(&repo.join(MANIFEST), src.as_bytes())?;
         println!(
             "{}",
             ui::done(&format!(
-                "Wrote {MANIFEST} with one profile per module: {}",
+                "Wrote {MANIFEST} with one profile per config folder: {}",
                 names.join(", ")
             ))
         );
@@ -203,12 +206,12 @@ pub fn cmd_init(
     Ok(())
 }
 
-/// Stow-style repo: move top-level module folders into `modules/` (git-aware).
-fn move_into_modules(repo: &Path, names: &[String]) -> Result<()> {
-    fs::create_dir_all(repo.join(MODULES_DIR))?;
+/// Stow-style repo: move top-level config folders into `configs/` (git-aware).
+fn move_into_configs(repo: &Path, names: &[String]) -> Result<()> {
+    fs::create_dir_all(repo.join(CONFIGS_DIR))?;
     let git = Some(Git::new(repo)).filter(Git::is_repo);
     for n in names {
-        let to = format!("{MODULES_DIR}/{n}");
+        let to = format!("{CONFIGS_DIR}/{n}");
         let moved = git.as_ref().is_some_and(|g| g.mv(n, &to).is_ok());
         if !moved {
             fs::rename(repo.join(n), repo.join(&to))
@@ -217,7 +220,7 @@ fn move_into_modules(repo: &Path, names: &[String]) -> Result<()> {
     }
     println!(
         "{}",
-        ui::done(&format!("Moved {} into {MODULES_DIR}/", names.join(", ")))
+        ui::done(&format!("Moved {} into {CONFIGS_DIR}/", names.join(", ")))
     );
     Ok(())
 }

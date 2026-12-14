@@ -8,16 +8,18 @@ mod config;
 mod init;
 mod install;
 mod link;
+mod new;
 mod status;
 mod sync;
 
-pub use add::{cmd_add_config, cmd_add_module, cmd_add_setup};
+pub use add::cmd_add;
 pub use check::cmd_check;
 pub use completions::cmd_completions;
 pub use config::cmd_config;
 pub use init::cmd_init;
 pub use install::cmd_install;
 pub use link::{cmd_link, cmd_unlink};
+pub use new::cmd_new;
 pub use status::cmd_status;
 pub use sync::{SyncOpts, cmd_sync};
 
@@ -63,7 +65,7 @@ impl App {
     }
 
     fn linker<'a>(&'a self, m: &'a Manifest, sel: &'a Selection) -> Linker<'a> {
-        Linker::new(&self.home, &self.repo, m, &sel.modules)
+        Linker::new(&self.home, &self.repo, m, &sel.configs)
     }
 
     fn link(&self, m: &Manifest, sel: &Selection, opts: LinkOpts) -> Result<LinkResult> {
