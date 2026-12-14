@@ -51,9 +51,7 @@ pub fn progress(msg: &str) -> Progress {
     }
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
-    let cols = stty(&["size"])
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<usize>().ok())
-        .unwrap_or(80);
+    let cols = term_cols().unwrap_or(80);
     let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
     eprint!("{} {}", cyan(FRAMES[0]), dim(&format!("{msg}...")));
     let (tx, rx) = mpsc::channel::<()>();
@@ -258,6 +256,38 @@ fn stty(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Width of the controlling terminal; `None` if it can't be read.
+fn term_cols() -> Option<usize> {
+    stty(&["size"])
+        .and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
+        .filter(|&c| c > 0)
+}
+
+/// Columns for stdout's lines; `None` when stdout is not a terminal.
+pub fn cols() -> Option<usize> {
+    stdout_is_tty().then(term_cols).flatten()
+}
+
+/// `items` joined with `, `, broken after a comma so no line is wider than
+/// `width`. An item wider than `width` gets a line of its own.
+pub fn wrap_list(items: &[String], width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let comma = if i + 1 < items.len() { "," } else { "" };
+        let piece = format!("{item}{comma}");
+        if !cur.is_empty() && cur.chars().count() + 1 + piece.chars().count() > width {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&piece);
+    }
+    lines.push(cur);
+    lines
+}
+
 /// Indent every line of a block (tool output, diffs) under a result line.
 pub fn indent(block: &str) -> String {
     block
@@ -393,6 +423,22 @@ mod tests {
         );
         assert_eq!(key(&[b"\x1bOA", b"\x1b", b"r"]), Some('r'));
         assert_eq!(key(&[b"x", b"\x03", b"a"]), None, "Ctrl-C aborts");
+    }
+
+    #[test]
+    fn wrap_list_breaks_after_commas() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let items = v(&["base", "extended", "mac", "linux-arch"]);
+        assert_eq!(wrap_list(&items, 80), ["base, extended, mac, linux-arch"]);
+        assert_eq!(
+            wrap_list(&items, 19),
+            ["base, extended,", "mac, linux-arch"]
+        );
+        assert_eq!(
+            wrap_list(&items, 3),
+            ["base,", "extended,", "mac,", "linux-arch"]
+        );
+        assert_eq!(wrap_list(&[], 10), [""]);
     }
 
     #[test]
