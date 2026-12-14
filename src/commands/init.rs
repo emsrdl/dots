@@ -36,7 +36,9 @@ pub fn cmd_init(
         if repo.exists() && fs::read_dir(&repo)?.next().is_some() {
             bail!("{} already exists and is not empty", repo.display());
         }
+        let p = ui::progress(&format!("Cloning {}", short_url(url)));
         git::clone(url, &repo)?;
+        drop(p);
         println!(
             "{}",
             ui::done(&format!(

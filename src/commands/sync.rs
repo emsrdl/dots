@@ -39,7 +39,14 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         return Ok(());
     }
 
-    let pull = if is_repo { git.pull()? } else { None };
+    let pull = if is_repo {
+        let _p = git
+            .upstream()
+            .map(|up| ui::progress(&format!("Pulling from {up}")));
+        git.pull()?
+    } else {
+        None
+    };
     let pulled = pull.as_ref().map_or(0, |p| p.commits);
     for n in pull.iter().flat_map(|p| &p.notes) {
         eprintln!("{}", ui::warn(&format!("git: {n}")));
@@ -121,7 +128,9 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         false
     };
     if go {
+        let p = ui::progress(&format!("Pushing to {target}"));
         git.push()?;
+        drop(p);
         println!("{}", ui::done(&format!("Pushed to {target}")));
     }
     Ok(())

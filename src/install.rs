@@ -298,9 +298,12 @@ impl Exec<'_> {
     }
 
     /// Run quietly unless `-v`; on failure show the tool's output.
-    fn step(&mut self, s: &Step) -> Result<std::result::Result<(), String>> {
+    fn step(&mut self, msg: &str, s: &Step) -> Result<std::result::Result<(), String>> {
         let quiet = !ui::verbose();
-        match self.runner.run(s, quiet) {
+        let p = ui::progress(msg);
+        let res = self.runner.run(s, quiet);
+        drop(p);
+        match res {
             Ok((0, _)) => Ok(Ok(())),
             Ok((c, output)) => Ok(Err(format!(
                 "{}{}",
@@ -318,13 +321,17 @@ impl Exec<'_> {
         }
         let t = Instant::now();
         let what = ui::count(pkgs.len(), "package", "packages");
-        if self.step(&base.with(pkgs))?.is_ok() {
+        if self
+            .step(&format!("{tool}: installing {what}"), &base.with(pkgs))?
+            .is_ok()
+        {
             return self.line(&ui::done(&format!("{}{what}{}", label(tool), timing(t))));
         }
         let mut bad = Vec::new();
         let mut detail = String::new();
         for p in pkgs {
-            if let Err(d) = self.step(&base.with(std::slice::from_ref(p)))? {
+            let one = base.with(std::slice::from_ref(p));
+            if let Err(d) = self.step(&format!("{tool}: installing {p}"), &one)? {
                 bad.push(p.clone());
                 detail.push_str(&d);
             }
@@ -450,7 +457,7 @@ pub fn run(
                 let mut s = Step::new(brew, &["bundle", "--file=-"]);
                 s.stdin = Some(brewfile(&plan.brew, casks));
                 let what = brew_summary(&plan.brew, casks);
-                match x.step(&s)? {
+                match x.step(&format!("brew: installing {what}"), &s)? {
                     Ok(()) => {
                         x.line(&ui::done(&format!("{}{what}{}", label("brew"), timing(t))))?
                     }
@@ -483,7 +490,7 @@ pub fn run(
                 let noninteractive = ("DEBIAN_FRONTEND".to_string(), "noninteractive".to_string());
                 let mut update = env.privileged(p.clone(), &["update"]);
                 update.env.push(noninteractive.clone());
-                if let Err(d) = x.step(&update)? {
+                if let Err(d) = x.step("apt: updating package lists", &update)? {
                     x.diag(
                         &ui::warn("apt-get update failed; installing from cached package lists"),
                         &d,

@@ -80,6 +80,7 @@ Standalone Rust CLI managing dotfiles via file-level symlinks, declarative `dots
 - Nothing to do → a single line (`✓ Up to date · 57 links`).
 - git and package managers run quietly; their output is shown on failure or with `-v`. Setup scripts keep the terminal (they may prompt).
 - Questions: `? <question> <keys>`. Two choices `[y/N]` / `[Y/n]` (uppercase = Enter's default); more choices as words `[y]es [N]o [d]iff`; free text ends in `›` and needs Enter. Key questions take one keypress on a TTY (raw mode via system `stty`, always restored), echo the answer (Enter shows the default), ignore other keys; Ctrl-C / Ctrl-D abort. Without a TTY they read a line.
+- Slow quiet steps (clone, pull, push, package installs, update check/download) show a transient spinner + dimmed `Pulling from origin/main...` on stderr, erased when done. Ticks redraw only column 0 (cursor saved/restored), so sudo/ssh prompts stay readable. Only on a TTY, not with `-v`.
 - Durations only for steps of 1s or more (`12s`, `1m 12s`). Paths under `$HOME` as `~/…`.
 - Errors, warnings and questions go to stderr (results to stdout); colours only on a TTY and never with `NO_COLOR`.
 

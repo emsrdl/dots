@@ -205,7 +205,10 @@ pub fn self_update() -> Result<()> {
         return Ok(());
     }
     let target = target().context("no prebuilt dots for this platform; build it with cargo")?;
-    let version = latest(None)?;
+    let version = {
+        let _p = ui::progress("Checking for updates");
+        latest(None)?
+    };
     if !newer(&version, VERSION) {
         println!(
             "{}",
@@ -219,6 +222,7 @@ pub fn self_update() -> Result<()> {
     let work = dir.join(format!(".dots-update.{}", std::process::id()));
     fs::create_dir(&work).with_context(|| format!("no write access to {}", dir.display()))?;
     let res = (|| {
+        let _p = ui::progress(&format!("Downloading dots {version}"));
         let name = format!("dots-v{version}-{target}");
         let base = format!("{REPO}/releases/download/v{version}");
         let archive = work.join(format!("{name}.tar.gz"));
@@ -285,8 +289,12 @@ pub fn hint(home: &Path) -> Option<String> {
     let cache = state::dir(home).join("update-check");
     let now = util::now_secs();
     let old = fs::read_to_string(&cache).unwrap_or_default();
-    let latest =
-        fresh(&old, now).unwrap_or_else(|| refresh(&cache, &old, now, || latest(Some(3)).ok()));
+    let latest = fresh(&old, now).unwrap_or_else(|| {
+        refresh(&cache, &old, now, || {
+            let _p = ui::progress("Checking for updates");
+            latest(Some(3)).ok()
+        })
+    });
     let (_, method) = installed().ok()?;
     newer(&latest, VERSION).then(|| format!("{latest} available · {}", method.upgrade()))
 }

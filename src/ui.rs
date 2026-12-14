@@ -5,6 +5,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -36,6 +38,39 @@ pub fn fail(msg: &str) -> String {
 
 pub fn ask(msg: &str) -> String {
     format!("{} {msg}", bold(&cyan("?")))
+}
+
+/// Transient spinner + `msg...` on stderr while a slow step runs; erased on drop.
+/// Ticks redraw only column 0 (cursor saved/restored), so a sudo/ssh prompt
+/// after the text stays readable. Off with `-v` and when stderr is no TTY.
+pub struct Progress(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
+
+pub fn progress(msg: &str) -> Progress {
+    if verbose() || !std::io::stderr().is_terminal() {
+        return Progress(None);
+    }
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    eprint!("{} {}", cyan(FRAMES[0]), dim(&format!("{msg}...")));
+    let (tx, rx) = mpsc::channel::<()>();
+    let h = thread::spawn(move || {
+        let mut i = 0;
+        while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(80))
+        {
+            i = (i + 1) % FRAMES.len();
+            eprint!("\x1b7\r{}\x1b8", cyan(FRAMES[i]));
+        }
+    });
+    Progress(Some((tx, h)))
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        if let Some((tx, h)) = self.0.take() {
+            drop(tx);
+            let _ = h.join();
+            eprint!("\r\x1b[2K");
+        }
+    }
 }
 
 /// A changed link under a summary, e.g. `  + ~/.config/fish/config.fish`.
@@ -75,7 +110,7 @@ pub fn capped(lines: &[String]) -> Vec<String> {
     }
     let mut v = lines[..MAX_ITEMS].to_vec();
     v.push(dim(&format!(
-        "  … and {} more (-v for all)",
+        "  ... and {} more (-v for all)",
         lines.len() - MAX_ITEMS
     )));
     v
