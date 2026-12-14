@@ -654,6 +654,19 @@ fn check_validates_and_tries_linking() {
         row("full").contains('●') && !row("windows").contains('●'),
         "{out}"
     );
+    // lists stack one entry per line, under their column heads
+    let lines: Vec<&str> = out.lines().collect();
+    let head = row("active  profile");
+    let full = lines.iter().position(|l| l.contains("full")).unwrap();
+    let (second, third) = (lines[full + 1], lines[full + 2]);
+    assert_eq!(second.find("extended"), head.find("configs"), "{out}");
+    assert_eq!(second.rfind("extended"), head.find("packages"), "{out}");
+    assert_eq!(third.trim(), "tools", "{out}");
+    assert_eq!(third.find("tools"), head.find("packages"), "{out}");
+    assert!(
+        !second.contains("by hand") && !row("full").contains(','),
+        "{out}"
+    );
     assert!(
         out.contains("Linking on this machine works · 2 ok"),
         "{out}"
