@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use super::{load_manifest, repo_dir, report_plan, select};
 use crate::config::Config;
 use crate::linker::Linker;
-use crate::manifest::MANIFEST;
+use crate::manifest::{MANIFEST, Manifest};
 use crate::{state, ui, util};
 
 /// Read-only; works before `dots init` (then without the linking part).
@@ -26,58 +26,18 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         ))
     );
 
-    // One row per profile: name, its configs, packages and setup scripts.
-    // Lists stack one entry per line, so a column is only as wide as its
-    // longest single entry.
-    let head = ["profile", "configs", "packages", "setup"].map(|h| vec![h.to_string()]);
-    let rows: Vec<[Vec<String>; 4]> = m
-        .profiles
-        .iter()
-        .map(|(name, p)| {
-            [
-                vec![name.clone()],
-                p.configs.clone(),
-                p.packages.clone(),
-                p.setup.clone(),
-            ]
-        })
-        .collect();
-    let widths: Vec<usize> = (0..4)
-        .map(|i| {
-            rows.iter()
-                .chain([&head])
-                .flat_map(|r| &r[i])
-                .map(|c| c.chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
-    let line = |cells: &[Vec<String>; 4], k: usize| -> String {
-        cells
-            .iter()
-            .zip(&widths)
-            .map(|(c, w)| format!("{:<w$}  ", c.get(k).map_or("", String::as_str)))
-            .collect()
-    };
-    // The `active` column only exists once this machine is set up.
-    let active = |cell: &str| {
-        if cfg.is_some() {
-            format!("{cell:^6}  ")
-        } else {
-            String::new()
+    // Too wide for the terminal: one block per profile instead.
+    let lines = table(&m, mine, cfg.is_some());
+    match ui::cols() {
+        Some(cols) if lines.iter().any(|(w, _)| *w > cols) => {
+            for l in blocks(&m, mine, cfg.is_some(), cols) {
+                outln!("{l}");
+            }
         }
-    };
-    outln!(
-        "  {}",
-        ui::dim(&format!("{}{}when", active("active"), line(&head, 0)))
-    );
-    for ((name, p), row) in m.profiles.iter().zip(&rows) {
-        let mark = if mine.contains(name) { "●" } else { "" };
-        let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        outln!("  {}{}{}", active(mark), line(row, 0), ui::dim(&when));
-        let height = row.iter().map(Vec::len).max().unwrap_or(1);
-        for k in 1..height {
-            outln!("  {}{}", active(""), line(row, k).trim_end());
+        _ => {
+            for (_, l) in lines {
+                outln!("{l}");
+            }
         }
     }
 
@@ -106,4 +66,144 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         ))
     );
     Ok(())
+}
+
+/// One row per profile under column heads: name, its configs, packages and
+/// setup scripts. Lists stack one entry per line, so a column is only as wide
+/// as its longest single entry. Each line with its width (names are ASCII).
+fn table(m: &Manifest, mine: &[String], set_up: bool) -> Vec<(usize, String)> {
+    let head = ["profile", "configs", "packages", "setup"].map(|h| vec![h.to_string()]);
+    let rows: Vec<[Vec<String>; 4]> = m
+        .profiles
+        .iter()
+        .map(|(name, p)| {
+            [
+                vec![name.clone()],
+                p.configs.clone(),
+                p.packages.clone(),
+                p.setup.clone(),
+            ]
+        })
+        .collect();
+    let widths: Vec<usize> = (0..4)
+        .map(|i| {
+            rows.iter()
+                .chain([&head])
+                .flat_map(|r| &r[i])
+                .map(String::len)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let line = |cells: &[Vec<String>; 4], k: usize| -> String {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{:<w$}  ", c.get(k).map_or("", String::as_str)))
+            .collect()
+    };
+    // The `active` column only exists once this machine is set up.
+    let active = |cell: &str| {
+        if set_up {
+            format!("{cell:^6}  ")
+        } else {
+            String::new()
+        }
+    };
+    let mut out = Vec::new();
+    let mut push = |plain: String, tail: &str| {
+        let width = plain.chars().count() + tail.len();
+        out.push((width, format!("{plain}{}", ui::dim(tail))));
+    };
+    push(
+        String::new(),
+        &format!("  {}{}when", active("active"), line(&head, 0)),
+    );
+    for ((name, p), row) in m.profiles.iter().zip(&rows) {
+        let mark = if mine.contains(name) { "●" } else { "" };
+        let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
+        push(format!("  {}{}", active(mark), line(row, 0)), &when);
+        let height = row.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 1..height {
+            let l = format!("  {}{}", active(""), line(row, k));
+            push(l.trim_end().to_string(), "");
+        }
+    }
+    out
+}
+
+/// The table for narrow terminals: each profile as a block, lists wrapped
+/// under their value like in `dots status`. Blank lines around every block.
+fn blocks(m: &Manifest, mine: &[String], set_up: bool, cols: usize) -> Vec<String> {
+    const KEY: usize = 10;
+    let indent = if set_up { 6 } else { 4 };
+    let width = cols.saturating_sub(indent + KEY);
+    let mut out = vec![String::new()];
+    for (name, p) in &m.profiles {
+        let mark = match (set_up, mine.contains(name)) {
+            (false, _) => "",
+            (true, true) => "● ",
+            (true, false) => "  ",
+        };
+        let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
+        out.push(format!("  {mark}{name}  {}", ui::dim(&when)));
+        for (key, items) in [
+            ("configs", &p.configs),
+            ("packages", &p.packages),
+            ("setup", &p.setup),
+        ] {
+            if items.is_empty() {
+                continue;
+            }
+            for (k, line) in ui::wrap_list(items, width).iter().enumerate() {
+                let key = if k == 0 { key } else { "" };
+                out.push(format!(
+                    "{:indent$}{}{line}",
+                    "",
+                    ui::dim(&format!("{key:<KEY$}"))
+                ));
+            }
+        }
+        out.push(String::new());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = "[profiles.base]\nwhen = \"always\"\nconfigs = [\"base\"]\n\n\
+        [profiles.desktop]\nconfigs = [\"base\", \"extended\", \"wm\"]\npackages = [\"hyprland\"]\n\n\
+        [packages.hyprland]\n";
+
+    #[test]
+    fn table_reports_the_widest_line() {
+        let m = Manifest::parse(SRC).unwrap();
+        let lines = table(&m, &["base".into()], true);
+        let (w, l) = &lines[1];
+        assert_eq!(*w, l.chars().count(), "{l}");
+        assert!(l.starts_with("    ●     base"), "{l}");
+        assert_eq!(lines.len(), 5, "head, base, desktop + 2 stacked configs");
+    }
+
+    #[test]
+    fn blocks_wrap_lists_under_their_value() {
+        let m = Manifest::parse(SRC).unwrap();
+        let out = blocks(&m, &["base".into()], true, 30);
+        assert_eq!(
+            out,
+            [
+                "",
+                "  ● base  always",
+                "      configs   base",
+                "",
+                "    desktop  by hand",
+                "      configs   base,",
+                "                extended, wm",
+                "      packages  hyprland",
+                "",
+            ]
+        );
+    }
 }
