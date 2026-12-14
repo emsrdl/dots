@@ -1,7 +1,7 @@
 //! Terminal output (I.output): one line per result, details only on change, `-v` for everything.
 
 use std::env;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,9 +51,7 @@ pub fn progress(msg: &str) -> Progress {
     }
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
-    let cols = stty(&["size"])
-        .and_then(|s| s.split_whitespace().nth(1)?.parse::<usize>().ok())
-        .unwrap_or(80);
+    let cols = term_cols().unwrap_or(80);
     let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
     eprint!("{} {}", cyan(FRAMES[0]), dim(&format!("{msg}...")));
     let (tx, rx) = mpsc::channel::<()>();
@@ -188,14 +186,14 @@ impl Io<'_> {
             k => keys.contains(k).then_some(k),
         };
         if self.raw
-            && let Some(saved) = stty(&["-g"])
-            && stty(&["raw", "-echo"]).is_some()
+            && let Some(saved) = stty(&["-g"], Stdio::inherit())
+            && stty(&["raw", "-echo"], Stdio::inherit()).is_some()
         {
             let key = write!(self.err, "{} ", ask(question))
                 .and_then(|()| self.err.flush())
                 .map_err(Into::into)
                 .and_then(|()| self.raw_key(pick));
-            stty(&[saved.trim()]);
+            stty(&[saved.trim()], Stdio::inherit());
             match key {
                 Ok(k) => writeln!(self.err, "{k}")?,
                 Err(_) => writeln!(self.err)?,
@@ -246,16 +244,46 @@ impl Io<'_> {
     }
 }
 
-/// `stty <args>` on the inherited stdin (the terminal); its output, `None` on failure.
-fn stty(args: &[&str]) -> Option<String> {
-    let out = Command::new("stty")
-        .args(args)
-        .stdin(Stdio::inherit())
-        .output()
-        .ok()?;
+/// `stty <args>` on `tty` (its stdin); its output, `None` on failure.
+fn stty(args: &[&str], tty: Stdio) -> Option<String> {
+    let out = Command::new("stty").args(args).stdin(tty).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Width of the controlling terminal, even with stdin redirected; `None` if
+/// it can't be read.
+fn term_cols() -> Option<usize> {
+    let tty = std::fs::File::open("/dev/tty").ok()?;
+    stty(&["size"], tty.into())
+        .and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
+        .filter(|&c| c > 0)
+}
+
+/// Columns for stdout's lines; `None` when stdout is not a terminal.
+pub fn cols() -> Option<usize> {
+    stdout_is_tty().then(term_cols).flatten()
+}
+
+/// `items` joined with `, `, broken after a comma so no line is wider than
+/// `width`. An item wider than `width` gets a line of its own.
+pub fn wrap_list(items: &[String], width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for (i, item) in items.iter().enumerate() {
+        let comma = if i + 1 < items.len() { "," } else { "" };
+        let piece = format!("{item}{comma}");
+        if !cur.is_empty() && cur.chars().count() + 1 + piece.chars().count() > width {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(&piece);
+    }
+    lines.push(cur);
+    lines
 }
 
 /// Indent every line of a block (tool output, diffs) under a result line.
@@ -264,6 +292,36 @@ pub fn indent(block: &str) -> String {
         .lines()
         .map(|l| format!("  {l}\n"))
         .collect::<String>()
+}
+
+// ---------------------------------------------------------------- stdout
+
+/// Stdout whose reader may be gone (`dots status | head`): writes to a closed
+/// pipe are dropped, so a command never stops halfway because nobody reads.
+pub struct Out;
+
+impl Write for Out {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        unless_closed(io::stdout().write(buf), buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        unless_closed(io::stdout().flush(), ())
+    }
+}
+
+fn unless_closed<T>(r: io::Result<T>, dropped: T) -> io::Result<T> {
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(dropped),
+        r => r,
+    }
+}
+
+/// Backs `out!`/`outln!`: `print!`, except that a closed pipe is not an error.
+pub fn out(args: std::fmt::Arguments) {
+    if let Err(e) = Out.write_fmt(args) {
+        panic!("failed printing to stdout: {e}");
+    }
 }
 
 // ---------------------------------------------------------------- TTY / ANSI
@@ -393,6 +451,22 @@ mod tests {
         );
         assert_eq!(key(&[b"\x1bOA", b"\x1b", b"r"]), Some('r'));
         assert_eq!(key(&[b"x", b"\x03", b"a"]), None, "Ctrl-C aborts");
+    }
+
+    #[test]
+    fn wrap_list_breaks_after_commas() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let items = v(&["base", "extended", "mac", "linux-arch"]);
+        assert_eq!(wrap_list(&items, 80), ["base, extended, mac, linux-arch"]);
+        assert_eq!(
+            wrap_list(&items, 19),
+            ["base, extended,", "mac, linux-arch"]
+        );
+        assert_eq!(
+            wrap_list(&items, 3),
+            ["base,", "extended,", "mac,", "linux-arch"]
+        );
+        assert_eq!(wrap_list(&[], 10), [""]);
     }
 
     #[test]

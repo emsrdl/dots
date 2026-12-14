@@ -654,6 +654,19 @@ fn check_validates_and_tries_linking() {
         row("full").contains('●') && !row("windows").contains('●'),
         "{out}"
     );
+    // lists stack one entry per line, under their column heads
+    let lines: Vec<&str> = out.lines().collect();
+    let head = row("active  profile");
+    let full = lines.iter().position(|l| l.contains("full")).unwrap();
+    let (second, third) = (lines[full + 1], lines[full + 2]);
+    assert_eq!(second.find("extended"), head.find("configs"), "{out}");
+    assert_eq!(second.rfind("extended"), head.find("packages"), "{out}");
+    assert_eq!(third.trim(), "tools", "{out}");
+    assert_eq!(third.find("tools"), head.find("packages"), "{out}");
+    assert!(
+        !second.contains("by hand") && !row("full").contains(','),
+        "{out}"
+    );
     assert!(
         out.contains("Linking on this machine works · 2 ok"),
         "{out}"
@@ -1290,4 +1303,22 @@ fn global_dir_flag_works_with_subcommands() {
     assert!(out.contains("belong to `dots`"), "{out}");
     e.fail(&["sync"]);
     e.fail(&["--install"]);
+}
+
+#[test]
+fn closed_stdout_drops_output_but_finishes_the_work() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.zshrc"), "z");
+    for args in [&["link"][..], &["status"][..], &["check"][..]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let o = e.cmd(args).stdout(writer).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            o.status.success() && !err.contains("panicked"),
+            "{args:?}: {err}"
+        );
+    }
+    assert!(e.home.join(".zshrc").is_symlink());
+    assert!(e.ok(&["status"]).contains("1 ok"));
 }

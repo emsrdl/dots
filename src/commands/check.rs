@@ -18,7 +18,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     let repo = repo_dir(dir, cfg.as_ref(), &home)?;
     let m = load_manifest(&repo, None)?;
     let mine: &[String] = cfg.as_ref().map_or(&[], |c| &c.profiles);
-    println!(
+    outln!(
         "{}",
         ui::done(&format!(
             "{} is valid",
@@ -27,16 +27,18 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
     );
 
     // One row per profile: name, its configs, packages and setup scripts.
-    let head = ["profile", "configs", "packages", "setup"].map(String::from);
-    let rows: Vec<[String; 4]> = m
+    // Lists stack one entry per line, so a column is only as wide as its
+    // longest single entry.
+    let head = ["profile", "configs", "packages", "setup"].map(|h| vec![h.to_string()]);
+    let rows: Vec<[Vec<String>; 4]> = m
         .profiles
         .iter()
         .map(|(name, p)| {
             [
-                name.clone(),
-                p.configs.join(", "),
-                p.packages.join(", "),
-                p.setup.join(", "),
+                vec![name.clone()],
+                p.configs.clone(),
+                p.packages.clone(),
+                p.setup.clone(),
             ]
         })
         .collect();
@@ -44,16 +46,17 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
         .map(|i| {
             rows.iter()
                 .chain([&head])
-                .map(|r| r[i].chars().count())
+                .flat_map(|r| &r[i])
+                .map(|c| c.chars().count())
                 .max()
                 .unwrap_or(0)
         })
         .collect();
-    let line = |cells: &[String; 4]| -> String {
+    let line = |cells: &[Vec<String>; 4], k: usize| -> String {
         cells
             .iter()
             .zip(&widths)
-            .map(|(c, w)| format!("{c:<w$}  "))
+            .map(|(c, w)| format!("{:<w$}  ", c.get(k).map_or("", String::as_str)))
             .collect()
     };
     // The `active` column only exists once this machine is set up.
@@ -64,18 +67,22 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             String::new()
         }
     };
-    println!(
+    outln!(
         "  {}",
-        ui::dim(&format!("{}{}when", active("active"), line(&head)))
+        ui::dim(&format!("{}{}when", active("active"), line(&head, 0)))
     );
     for ((name, p), row) in m.profiles.iter().zip(&rows) {
         let mark = if mine.contains(name) { "●" } else { "" };
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        println!("  {}{}{}", active(mark), line(row), ui::dim(&when));
+        outln!("  {}{}{}", active(mark), line(row, 0), ui::dim(&when));
+        let height = row.iter().map(Vec::len).max().unwrap_or(1);
+        for k in 1..height {
+            outln!("  {}{}", active(""), line(row, k).trim_end());
+        }
     }
 
     let Some(cfg) = cfg else {
-        println!(
+        outln!(
             "{}",
             ui::dim("This machine is not set up yet: `dots init` links it")
         );
@@ -91,7 +98,7 @@ pub fn cmd_check(dir: Option<&Path>) -> Result<()> {
             ui::count(lp.errors.len(), "problem", "problems")
         );
     }
-    println!(
+    outln!(
         "{}",
         ui::done(&format!(
             "Linking on this machine works · {}",

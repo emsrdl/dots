@@ -80,12 +80,12 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
 
     let key = kind.key();
     match (exists, to_list) {
-        (false, Some(p)) => println!(
+        (false, Some(p)) => outln!(
             "{}",
             ui::done(&format!("Created {what} and added it to profile {p}"))
         ),
-        (_, Some(p)) => println!("{}", ui::done(&format!("Added {what} to profile {p}"))),
-        (_, None) if !listed_in.is_empty() => println!(
+        (_, Some(p)) => outln!("{}", ui::done(&format!("Added {what} to profile {p}"))),
+        (_, None) if !listed_in.is_empty() => outln!(
             "{}",
             ui::done(&format!(
                 "Created {what} (in profile {})",
@@ -93,8 +93,8 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
             ))
         ),
         (_, None) => {
-            println!("{}", ui::done(&format!("Created {what}")));
-            println!(
+            outln!("{}", ui::done(&format!("Created {what}")));
+            outln!(
                 "  {}",
                 ui::dim(&format!(
                     "next: list it in a profile with `dots new {key} {name} --profile <profile>`"
@@ -111,7 +111,7 @@ pub fn cmd_new(app: &App, kind: Kind, name: &str, profile: Option<&str>) -> Resu
                 ))
             );
         } else if kind == Kind::Configs {
-            println!(
+            outln!(
                 "  {}",
                 ui::dim(&format!("next: dots add <path> --to {name}"))
             );

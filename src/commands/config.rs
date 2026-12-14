@@ -29,14 +29,14 @@ pub fn cmd_config() -> Result<()> {
             bail!("{editor} exited with {st}");
         }
     } else {
-        println!("{}", ui::dim(&format!("# {}", ui::tilde(&path, &home))));
-        print!("{}", fs::read_to_string(&path)?);
+        outln!("{}", ui::dim(&format!("# {}", ui::tilde(&path, &home))));
+        out!("{}", fs::read_to_string(&path)?);
     }
     let app = App::load(None)?;
     let m = app.manifest()?;
     let names = m.profile_names();
-    println!("{}", ui::dim(&format!("# available profiles: {names}")));
+    outln!("{}", ui::dim(&format!("# available profiles: {names}")));
     app.selection(&m)?;
-    println!("{}", ui::done("Config is valid"));
+    outln!("{}", ui::done("Config is valid"));
     Ok(())
 }

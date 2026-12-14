@@ -25,7 +25,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
     } else {
         "not a git repo".into()
     };
-    println!(
+    outln!(
         "{} · {} · {} {}\n",
         git::hostname(),
         Os::current().name(),
@@ -33,11 +33,19 @@ pub fn cmd_status(app: &App) -> Result<()> {
         ui::dim(&format!("({where_})"))
     );
 
-    let row = |k: &str, v: &str| println!("{} {v}", ui::dim(&format!("{k:<9}")));
-    row("profiles", &app.cfg.profiles.join(", "));
-    row("configs", &sel.configs.join(", "));
+    const KEY: usize = 10;
+    let row = |k: &str, v: &str| outln!("{}{v}", ui::dim(&format!("{k:<KEY$}")));
+    // Long lists wrap at commas, continued under the value, not the key.
+    let width = ui::cols().map_or(usize::MAX, |c| c.saturating_sub(KEY));
+    let list = |k: &str, items: &[String]| {
+        for (i, line) in ui::wrap_list(items, width).iter().enumerate() {
+            row(if i == 0 { k } else { "" }, line);
+        }
+    };
+    list("profiles", &app.cfg.profiles);
+    list("configs", &sel.configs);
     if !sel.packages.is_empty() {
-        row("packages", &sel.packages.join(", "));
+        list("packages", &sel.packages);
     }
     let plan = install::Plan::collect(&m, &sel, &app.repo);
     if !plan.scripts.is_empty() {
@@ -46,7 +54,7 @@ pub fn cmd_status(app: &App) -> Result<()> {
             .iter()
             .map(|s| install::script_name(s, &app.repo))
             .collect();
-        row("setup", &names.join(", "));
+        list("setup", &names);
     }
 
     let st = state::State::load(&app.home)?;
@@ -81,14 +89,14 @@ pub fn cmd_status(app: &App) -> Result<()> {
         row("config", &ui::tilde(&config::path(&app.home), &app.home));
         let lines = l.preview(&lp).lines();
         if !lines.is_empty() {
-            println!("\n{}", ui::dim("links"));
+            outln!("\n{}", ui::dim("links"));
             for line in lines {
-                println!("{line}");
+                outln!("{line}");
             }
         }
         if dirty > 0 {
-            println!("\n{}", ui::dim("uncommitted"));
-            print!("{}", ui::indent(&git_status));
+            outln!("\n{}", ui::dim("uncommitted"));
+            out!("{}", ui::indent(&git_status));
         }
     }
     report_plan(&lp);

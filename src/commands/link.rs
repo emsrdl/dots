@@ -11,7 +11,7 @@ pub fn cmd_link(app: &App, opts: LinkOpts) -> Result<()> {
     let sel = app.selection(&m)?;
     let res = app.link(&m, &sel, opts)?;
     if opts.dry {
-        println!("Dry run · nothing changed");
+        outln!("Dry run · nothing changed");
         print_link_preview(&res);
     } else {
         print_link(&res);
@@ -32,10 +32,10 @@ pub fn cmd_unlink(app: &App, dry: bool, copy: bool) -> Result<()> {
         )),
         (false, false) => ui::done(&format!("Removed {links}")),
     };
-    println!("{msg}");
+    outln!("{msg}");
     let lines: Vec<String> = done.iter().map(|(mk, w)| ui::item(*mk, w)).collect();
     for l in ui::capped(&lines) {
-        println!("{l}");
+        outln!("{l}");
     }
     Ok(())
 }

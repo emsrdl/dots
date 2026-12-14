@@ -25,15 +25,15 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     if a.dry {
         let m = app.manifest()?;
         let sel = app.selection(&m)?;
-        println!("Dry run · nothing changed");
+        outln!("Dry run · nothing changed");
         if is_repo && let Some(up) = git.upstream() {
-            println!("  ↓ would pull from {up}");
+            outln!("  ↓ would pull from {up}");
         }
         print_link_preview(&app.link(&m, &sel, opts)?);
         if is_repo {
             let n = git.status_short()?.lines().count();
             if n > 0 {
-                println!("  ↑ {} to commit", ui::count(n, "file", "files"));
+                outln!("  ↑ {} to commit", ui::count(n, "file", "files"));
             }
         }
         return Ok(());
@@ -52,7 +52,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         eprintln!("{}", ui::warn(&format!("git: {n}")));
     }
     if pulled > 0 {
-        println!(
+        outln!(
             "{}",
             ui::done(&format!(
                 "Pulled {}",
@@ -76,9 +76,9 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     let ahead = if git.has_remote() { git.outgoing()? } else { 0 };
 
     if pulled == 0 && !res.changed() && commit.is_none() && ahead == 0 {
-        println!("{}", ui::done(&format!("Up to date · {}", res.summary())));
+        outln!("{}", ui::done(&format!("Up to date · {}", res.summary())));
         for l in res.lines() {
-            println!("{l}");
+            outln!("{l}");
         }
         return Ok(());
     }
@@ -87,7 +87,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     }
     match commit {
         Some(st) => {
-            println!(
+            outln!(
                 "{}",
                 ui::done(&format!(
                     "Committed {} (+{} −{})",
@@ -97,10 +97,10 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
                 ))
             );
             if ui::verbose() {
-                print!("{}", ui::indent(&git.last_commit_stat()?));
+                out!("{}", ui::indent(&git.last_commit_stat()?));
             }
         }
-        None if pulled > 0 || res.changed() => println!("{}", ui::done("Nothing to commit")),
+        None if pulled > 0 || res.changed() => outln!("{}", ui::done("Nothing to commit")),
         None => {}
     }
     if ahead == 0 {
@@ -131,7 +131,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         let p = ui::progress(&format!("Pushing to {target}"));
         git.push()?;
         drop(p);
-        println!("{}", ui::done(&format!("Pushed to {target}")));
+        outln!("{}", ui::done(&format!("Pushed to {target}")));
     }
     Ok(())
 }

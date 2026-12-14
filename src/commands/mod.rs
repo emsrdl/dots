@@ -80,7 +80,7 @@ impl App {
             &self.repo,
             dry,
             &mut crate::install::RealRunner,
-            &mut io::stdout(),
+            &mut ui::Out,
             &mut io::stderr(),
         )
     }
@@ -100,7 +100,7 @@ fn repo_dir(dir: Option<&Path>, cfg: Option<&Config>, home: &Path) -> Result<Pat
 fn with_terminal<T>(f: impl FnOnce(&mut Io) -> Result<T>) -> Result<T> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let mut out = io::stdout();
+    let mut out = ui::Out;
     let mut err = io::stderr();
     f(&mut Io {
         interactive: ui::stdin_is_tty(),
@@ -155,9 +155,9 @@ fn report_plan(lp: &linker::Plan) {
 }
 
 fn print_link(res: &LinkResult) {
-    println!("{}", ui::done(&res.summary()));
+    outln!("{}", ui::done(&res.summary()));
     for l in res.lines() {
-        println!("{l}");
+        outln!("{l}");
     }
 }
 
@@ -165,13 +165,13 @@ fn print_link(res: &LinkResult) {
 fn print_link_preview(res: &LinkResult) {
     let lines = res.lines();
     if lines.is_empty() && res.conflicts.is_empty() {
-        println!(
+        outln!(
             "  {}",
             ui::dim(&format!("{}, nothing to link", res.summary()))
         );
     }
     for l in lines {
-        println!("{l}");
+        outln!("{l}");
     }
     for c in &res.conflicts {
         eprintln!("{c}");
