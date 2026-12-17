@@ -91,12 +91,24 @@ Taking something out again:
 
 ```bash
 dots remove ~/.config/foo                  # real files in ~/.config/foo again, gone from configs/
-dots remove ~/.config/foo --delete         # gone from $HOME too (backup in ~/.local/state/dots/backups/)
+dots remove ~/.config/foo --delete         # gone from $HOME too
 ```
+
+`--delete` only takes files that are committed unchanged, so git still has them. Changed your mind before the next `dots`? `git -C ~/.files restore configs/foo/.config/foo && dots link`; later, get them from the git history.
 
 A folder can hold files from several configs; dots then asks, or takes `--from <configs>`. Other machines drop their links to the removed files at their next `dots`; copy the files there first if you still need them.
 
 `dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about configs, packages and setup scripts no profile uses, and about profile configs without a folder.
+
+## Backups
+
+If you answer `[r]estore` when a file differs, dots saves your version before linking the repo's: `~/.local/state/dots/backups/<date>-<time>/`, with the same path as under `$HOME`. dots prints the folder each time and never deletes it; remove old ones whenever you like.
+
+To get a version back, copy it over the file. That path is a link, so the copy lands in the dotfiles repo and the next `dots` offers to commit it:
+
+```bash
+cp ~/.local/state/dots/backups/20260110-091500/.config/zed/settings.json ~/.config/zed/settings.json
+```
 
 ## Per-machine settings
 

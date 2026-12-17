@@ -114,7 +114,7 @@ enum Cmd {
         /// Only files of these configs, if a folder has files from several (repeatable)
         #[arg(long, value_name = "CONFIGS")]
         from: Vec<String>,
-        /// Delete from the repo and from $HOME (a backup is kept in ~/.local/state/dots/backups)
+        /// Delete from the repo and from $HOME (only committed files, so git still has them)
         #[arg(long)]
         delete: bool,
         #[command(flatten)]

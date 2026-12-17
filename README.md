@@ -44,7 +44,8 @@ $ dots link
    }
 ? Keep which? [a]dopt yours [r]estore repo's [s]kip [q]uit (uppercase = all) r
 ✓ Linked 1 file (1 restored)
-  → ~/.config/zed/settings.json (backup: ~/.local/state/dots/backups/…/settings.json)
+  → ~/.config/zed/settings.json
+  Your replaced version is saved in ~/.local/state/dots/backups/20260110-091500/ (dots never deletes it)
 ```
 
 ## Quick look

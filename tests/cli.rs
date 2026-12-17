@@ -317,7 +317,11 @@ fn v5_adopt_and_restore() {
 
     put(&e.repo.join("configs/base/.r"), "repo\n");
     put(&e.home.join(".r"), "home\n");
-    e.ok(&["link", "--on-conflict", "restore"]);
+    let out = e.ok(&["link", "--on-conflict", "restore"]);
+    assert!(
+        out.contains("version is saved in ~/.local/state/dots/backups/"),
+        "{out}"
+    );
     assert_eq!(fs::read_to_string(e.home.join(".r")).unwrap(), "repo\n");
     let backups = e.home.join(".local/state/dots/backups");
     let ts = fs::read_dir(&backups)
@@ -973,7 +977,6 @@ fn v25_remove_is_the_inverse_of_add() {
     let linked = snapshot(&e.root);
     let out = e.ok(&["remove", ".config/app", "--dry-run"]);
     assert!(out.contains("would move 2 files"), "{out}");
-    e.ok(&["remove", ".config/app", "--delete", "--dry"]);
     assert_eq!(snapshot(&e.root), linked);
 
     let out = e.ok(&["remove", ".config/app"]);
@@ -996,21 +999,41 @@ fn v25_remove_is_the_inverse_of_add() {
 }
 
 #[test]
-fn v25_remove_delete_removes_both_and_keeps_a_backup() {
+fn v25_remove_delete_needs_committed_files() {
     let e = Env::standard();
-    put(&e.repo.join("configs/base/.config/app/conf"), "c");
+    let conf = e.repo.join("configs/base/.config/app/conf");
+    put(&conf, "c");
     put(&e.repo.join("configs/base/.zshrc"), "z");
     e.ok(&["link"]);
-    let out = e.ok(&["rm", "~/.config/app/conf", "--delete"]);
-    assert!(out.contains("Deleted") && out.contains("backup: "), "{out}");
+    let rm = ["rm", "~/.config/app", "--delete"];
+    assert!(e.fail(&rm).contains("uncommitted changes"), "no git");
+    e.git(&e.repo, &["init", "-b", "main"]);
+    e.ok(&["-y"]);
+    put(&conf, "edited");
+    let before = snapshot(&e.home.join(".config"));
+    let out = e.fail(&rm);
+    assert!(out.contains("uncommitted changes"), "{out}");
+    assert_eq!(snapshot(&e.home.join(".config")), before);
+    assert_eq!(fs::read_to_string(&conf).unwrap(), "edited");
+    e.ok(&["-y"]);
+
+    let before = snapshot(&e.root);
+    let out = e.ok(&["rm", "~/.config/app", "--delete", "--dry"]);
+    assert!(out.contains("would delete 1 file"), "{out}");
+    assert_eq!(snapshot(&e.root), before);
+    let out = e.ok(&rm);
+    assert!(out.contains("Deleted"), "{out}");
     assert!(!e.home.join(".config/app").exists());
     assert!(!e.repo.join("configs/base/.config").exists());
     assert!(is_link(&e.home.join(".zshrc")));
-    let backups = e.home.join(".local/state/dots/backups");
-    let ts = fs::read_dir(&backups).unwrap().next().unwrap().unwrap();
+    assert!(!e.home.join(".local/state/dots/backups").exists());
+
+    // the documented way back
+    e.git(&e.repo, &["restore", "configs/base/.config/app"]);
+    e.ok(&["link"]);
     assert_eq!(
-        fs::read_to_string(ts.path().join(".config/app/conf")).unwrap(),
-        "c"
+        fs::read_to_string(e.home.join(".config/app/conf")).unwrap(),
+        "edited"
     );
 }
 

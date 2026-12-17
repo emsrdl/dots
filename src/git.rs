@@ -301,6 +301,29 @@ impl Git {
             .count())
     }
 
+    /// Those of `paths` (relative to the repo) that HEAD does not hold exactly
+    /// as they are on disk: new, ignored, changed, or all without a commit.
+    pub fn not_in_head(&self, paths: &[String]) -> Result<Vec<String>> {
+        if !self.is_repo() || !self.has_commits() {
+            return Ok(paths.to_vec());
+        }
+        let list = |args: &[&str]| -> Result<Vec<String>> {
+            let mut all = vec!["--literal-pathspecs"];
+            all.extend(args);
+            all.extend(["HEAD", "--"]);
+            all.extend(paths.iter().map(String::as_str));
+            let out = self.read(&all)?;
+            Ok(out.split('\0').map(str::to_string).collect())
+        };
+        let known = list(&["ls-tree", "-z", "--name-only"])?;
+        let changed = list(&["diff", "-z", "--name-only", "--no-renames", "--no-ext-diff"])?;
+        Ok(paths
+            .iter()
+            .filter(|p| !known.contains(p) || changed.contains(p))
+            .cloned()
+            .collect())
+    }
+
     /// Shows what `commit_all` would commit (stat + patch, new files included)
     /// in git's pager.
     pub fn show_uncommitted(&self) -> Result<()> {
@@ -525,6 +548,33 @@ mod tests {
             let n = e.file_name();
             n.to_string_lossy().contains("dots-tmp")
         }));
+    }
+
+    #[test]
+    fn not_in_head_finds_everything_git_could_not_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let g = Git::new(tmp.path());
+        let put = |f: &str, s: &str| std::fs::write(tmp.path().join(f), s).unwrap();
+        let all = ["clean file", "changed", "staged", "new", "ignored", "[x]"].map(String::from);
+        assert_eq!(g.not_in_head(&all).unwrap(), all, "no repo");
+        g.init().unwrap();
+        configure(&g);
+        assert_eq!(g.not_in_head(&all).unwrap(), all, "no commit");
+        for f in ["clean file", "changed", "staged", "x", "[x]"] {
+            put(f, "1");
+        }
+        put(".gitignore", "ignored");
+        g.commit_all("a").unwrap();
+        put("changed", "2");
+        put("staged", "2");
+        g.read(&["add", "staged"]).unwrap();
+        put("new", "1");
+        put("ignored", "1");
+        put("x", "2");
+        assert_eq!(
+            g.not_in_head(&all).unwrap(),
+            ["changed", "staged", "new", "ignored"]
+        );
     }
 
     #[test]

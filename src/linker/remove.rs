@@ -1,5 +1,5 @@
 //! `dots remove`: the way back from `dots add` (V25). Files leave configs and
-//! become regular files in `$HOME` again, or with `delete` go from both.
+//! become regular files in `$HOME` again, or with `delete` go from both (git keeps them).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use super::{Linker, copy_atomic, prune, prune_below, tilde};
+use crate::git::Git;
 use crate::manifest::{CONFIGS_DIR, configs_dir};
-use crate::state::{self, State};
+use crate::state::State;
 use crate::ui::{self, Io, Mark};
 use crate::util;
 
@@ -128,9 +129,8 @@ impl Linker<'_> {
             }
         }
 
-        let ts = util::timestamp_compact();
         let mut state = State::load(self.home)?;
-        let res = self.remove_files(&entries, opts.delete, &ts, &mut state);
+        let res = self.remove_files(&entries, opts.delete, &mut state);
         state.save(self.home)?;
         for name in per_configs.keys() {
             self.keep_folder(name)?;
@@ -146,13 +146,6 @@ impl Linker<'_> {
         if ui::verbose() {
             for l in &lines {
                 writeln!(io.out, "{l}")?;
-            }
-        }
-        if opts.delete {
-            let dir = state::backups_dir(self.home).join(&ts);
-            if dir.is_dir() {
-                let dir = ui::tilde(&dir, self.home);
-                writeln!(io.out, "  {}", ui::dim(&format!("backup: {dir}")))?;
             }
         }
         Ok(())
@@ -180,7 +173,8 @@ impl Linker<'_> {
     }
 
     /// Every file must be linked to exactly its repo file: a missing or
-    /// replaced one is a decision for `dots link`, not for us to lose.
+    /// replaced one is a decision for `dots link`, not for us to lose. With
+    /// `delete`, git must hold the same content, as it is the only way back.
     fn check_linked(&self, entries: &[Entry], delete: bool) -> Result<()> {
         let mut problems = Vec::new();
         for e in entries {
@@ -198,27 +192,32 @@ impl Linker<'_> {
                 ));
             }
         }
+        if delete && problems.is_empty() {
+            let paths: Vec<String> = entries
+                .iter()
+                .map(|e| {
+                    let p = e.src.strip_prefix(self.repo).unwrap_or(&e.src);
+                    p.to_string_lossy().into_owned()
+                })
+                .collect();
+            for p in Git::new(self.repo).not_in_head(&paths)? {
+                problems.push(format!(
+                    "  repo/{p} has uncommitted changes; run `dots` first, or remove it without --delete"
+                ));
+            }
+        }
         if !problems.is_empty() {
             bail!("nothing changed:\n{}", problems.join("\n"));
         }
         Ok(())
     }
 
-    fn remove_files(
-        &self,
-        entries: &[Entry],
-        delete: bool,
-        ts: &str,
-        state: &mut State,
-    ) -> Result<()> {
+    fn remove_files(&self, entries: &[Entry], delete: bool, state: &mut State) -> Result<()> {
         for e in entries {
             let target = self.home.join(&e.rel);
             // The repo file goes last: a crash in between leaves a copy or a
             // missing link, both of which the next `dots link` repairs.
             if delete {
-                if e.src.is_file() {
-                    state::backup(self.home, ts, &e.rel, &e.src)?;
-                }
                 fs::remove_file(&target)
                     .with_context(|| format!("removing {}", target.display()))?;
             } else {

@@ -112,6 +112,8 @@ pub struct LinkResult {
     changes: Vec<(Mark, String)>,
     /// Links that were already right (listed with `-v`).
     unchanged: Vec<String>,
+    /// Folder with the replaced versions, if any were restored.
+    backup: Option<String>,
     /// Dry run: rendered conflicts (`!` line + diff).
     pub conflicts: Vec<String>,
 }
@@ -154,7 +156,13 @@ impl LinkResult {
         if ui::verbose() {
             all.extend(self.unchanged.iter().map(|w| ui::item(Mark::Ok, w)));
         }
-        ui::capped(&all)
+        let mut lines = ui::capped(&all);
+        if let Some(dir) = &self.backup {
+            lines.push(format!(
+                "  Your replaced version is saved in {dir}/ (dots never deletes it)"
+            ));
+        }
+        lines
     }
 }
 
@@ -503,9 +511,9 @@ impl<'a> Linker<'a> {
         plan: &Plan,
         choices: &BTreeMap<PathBuf, Choice>,
         state: &mut State,
+        ts: &str,
         changes: &mut Vec<(Mark, String)>,
     ) -> Result<()> {
-        let ts = util::timestamp_compact();
         for it in &plan.items {
             let target = self.home.join(&it.rel);
             let show = tilde(&it.rel);
@@ -538,15 +546,9 @@ impl<'a> Linker<'a> {
                         ));
                     }
                     Choice::Restore => {
-                        let b = state::backup(self.home, &ts, &it.rel, &target)?;
+                        state::backup(self.home, ts, &it.rel, &target)?;
                         symlink_atomic(&it.src, &target)?;
-                        changes.push((
-                            Mark::Restored,
-                            format!(
-                                "{show} {}",
-                                ui::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
-                            ),
-                        ));
+                        changes.push((Mark::Restored, show));
                     }
                     Choice::Skip => {
                         state.managed_links.remove(&it.rel);
@@ -633,11 +635,16 @@ impl<'a> Linker<'a> {
         res.changes.clear();
         let choices = self.decide(&plan, opts.on_conflict, io)?;
         let before = state.clone();
-        let applied = self.apply(&plan, &choices, &mut state, &mut res.changes);
+        let ts = util::timestamp_compact();
+        let applied = self.apply(&plan, &choices, &mut state, &ts, &mut res.changes);
         if state != before || !state::path(self.home).exists() {
             state.save(self.home)?;
         }
         applied?;
+        if res.changes.iter().any(|(m, _)| *m == Mark::Restored) {
+            let dir = state::backups_dir(self.home).join(&ts);
+            res.backup = Some(ui::tilde(&dir, self.home));
+        }
         res.total -= res
             .changes
             .iter()
