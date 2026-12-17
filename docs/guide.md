@@ -55,7 +55,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 
 | Command                                    | What it does                                                                                               |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `dots`                                     | Pull (`--autostash`) → link → commit → ask to push. `-y` push, `-m <msg>` message, `--dry` preview         |
+| `dots`                                     | Pull (`--autostash`) → link → ask → commit and push. `-y` don't ask, `-m <msg>` message, `--dry` preview   |
 | `dots init [url]`                          | Set up this machine once. `--profile <p>`, `--no-install`, `-y`, `--on-conflict`                           |
 | `dots install`                             | Packages, then setup scripts. `--dry`                                                                      |
 | `dots link`                                | Links only, no git. `--dry`, `--on-conflict`                                                               |
@@ -63,6 +63,7 @@ One command per intent; flags only change how it runs. `dots` syncs but never in
 | `dots check`                               | Check `dots.toml`, show which profile uses what, and whether linking works here                            |
 | `dots config`                              | Edit this machine's config, then validate it                                                               |
 | `dots add <path> --to <configs>`           | Move a file/folder from `$HOME` into configs and link it (warns about secrets, large files)                |
+| `dots remove <path>` (`rm`)                | Move it back out of configs into `$HOME`. `--delete` from both, `--from <configs>`, `--dry`                |
 | `dots new configs <name> [--profile <p>]`  | Create `configs/<name>/`; `--profile` lists it in that profile                                             |
 | `dots new packages <name> [--profile <p>]` | Create `[packages.<name>]` in `dots.toml`; `--profile` lists it                                            |
 | `dots new setup <name> [--profile <p>]`    | Create `setup/<name>.sh` from a template; `--profile` lists it                                             |
@@ -84,7 +85,30 @@ dots add ~/.config/foo --to foo            # move the config in, link it back
 dots                                       # commit, push
 ```
 
+Before committing, `dots` asks once: `y` commits and pushes, `d` shows the diff (new files included) and asks again, `n` commits nothing; pulled changes and links stay, so you can keep editing. Without a terminal it commits only with `-y`.
+
+Taking something out again:
+
+```bash
+dots remove ~/.config/foo                  # real files in ~/.config/foo again, gone from configs/
+dots remove ~/.config/foo --delete         # gone from $HOME too
+```
+
+`--delete` only takes files that are committed unchanged, so git still has them. Changed your mind before the next `dots`? `git -C ~/.files restore configs/foo/.config/foo && dots link`; later, get them from the git history.
+
+A folder can hold files from several configs; dots then asks, or takes `--from <configs>`. Other machines drop their links to the removed files at their next `dots`; copy the files there first if you still need them.
+
 `dots check` validates `dots.toml` and whether linking would work, without changing anything. Every command warns about configs, packages and setup scripts no profile uses, and about profile configs without a folder.
+
+## Backups
+
+If you answer `[r]estore` when a file differs, dots saves your version before linking the repo's: `~/.local/state/dots/backups/<date>-<time>/`, with the same path as under `$HOME`. dots prints the folder each time and never deletes it; remove old ones whenever you like.
+
+To get a version back, copy it over the file. That path is a link, so the copy lands in the dotfiles repo and the next `dots` offers to commit it:
+
+```bash
+cp ~/.local/state/dots/backups/20260110-091500/.config/zed/settings.json ~/.config/zed/settings.json
+```
 
 ## Per-machine settings
 

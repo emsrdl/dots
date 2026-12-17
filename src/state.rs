@@ -18,7 +18,7 @@ pub fn path(home: &Path) -> PathBuf {
     dir(home).join("state.toml")
 }
 
-fn backups_dir(home: &Path) -> PathBuf {
+pub fn backups_dir(home: &Path) -> PathBuf {
     dir(home).join("backups")
 }
 

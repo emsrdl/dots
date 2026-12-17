@@ -9,6 +9,7 @@ mod init;
 mod install;
 mod link;
 mod new;
+mod remove;
 mod status;
 mod sync;
 
@@ -20,6 +21,7 @@ pub use init::cmd_init;
 pub use install::cmd_install;
 pub use link::{cmd_link, cmd_unlink};
 pub use new::cmd_new;
+pub use remove::cmd_remove;
 pub use status::cmd_status;
 pub use sync::{SyncOpts, cmd_sync};
 

@@ -1,4 +1,5 @@
-//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`.
+//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`,
+//! `remove` (V25) in `remove.rs`.
 //!
 //! - Plan: read-only classification of every target + stale links + hard errors.
 //! - Decide: collect every conflict decision up front (V3); abort = untouched disk.
@@ -111,6 +112,8 @@ pub struct LinkResult {
     changes: Vec<(Mark, String)>,
     /// Links that were already right (listed with `-v`).
     unchanged: Vec<String>,
+    /// Folder with the replaced versions, if any were restored.
+    backup: Option<String>,
     /// Dry run: rendered conflicts (`!` line + diff).
     pub conflicts: Vec<String>,
 }
@@ -153,7 +156,11 @@ impl LinkResult {
         if ui::verbose() {
             all.extend(self.unchanged.iter().map(|w| ui::item(Mark::Ok, w)));
         }
-        ui::capped(&all)
+        let mut lines = ui::capped(&all);
+        if let Some(dir) = &self.backup {
+            lines.push(format!("  Your replaced version is saved in {dir}/"));
+        }
+        lines
     }
 }
 
@@ -193,6 +200,9 @@ pub struct Linker<'a> {
 }
 
 mod add;
+mod remove;
+
+pub use remove::RemoveOpts;
 
 use crate::ui::tilde_rel as tilde;
 
@@ -499,9 +509,9 @@ impl<'a> Linker<'a> {
         plan: &Plan,
         choices: &BTreeMap<PathBuf, Choice>,
         state: &mut State,
+        ts: &str,
         changes: &mut Vec<(Mark, String)>,
     ) -> Result<()> {
-        let ts = util::timestamp_compact();
         for it in &plan.items {
             let target = self.home.join(&it.rel);
             let show = tilde(&it.rel);
@@ -534,15 +544,9 @@ impl<'a> Linker<'a> {
                         ));
                     }
                     Choice::Restore => {
-                        let b = state::backup(self.home, &ts, &it.rel, &target)?;
+                        state::backup(self.home, ts, &it.rel, &target)?;
                         symlink_atomic(&it.src, &target)?;
-                        changes.push((
-                            Mark::Restored,
-                            format!(
-                                "{show} {}",
-                                ui::dim(&format!("(backup: {})", ui::tilde(&b, self.home)))
-                            ),
-                        ));
+                        changes.push((Mark::Restored, show));
                     }
                     Choice::Skip => {
                         state.managed_links.remove(&it.rel);
@@ -629,11 +633,16 @@ impl<'a> Linker<'a> {
         res.changes.clear();
         let choices = self.decide(&plan, opts.on_conflict, io)?;
         let before = state.clone();
-        let applied = self.apply(&plan, &choices, &mut state, &mut res.changes);
+        let ts = util::timestamp_compact();
+        let applied = self.apply(&plan, &choices, &mut state, &ts, &mut res.changes);
         if state != before || !state::path(self.home).exists() {
             state.save(self.home)?;
         }
         applied?;
+        if res.changes.iter().any(|(m, _)| *m == Mark::Restored) {
+            let dir = state::backups_dir(self.home).join(&ts);
+            res.backup = Some(ui::tilde(&dir, self.home));
+        }
         res.total -= res
             .changes
             .iter()
@@ -727,9 +736,13 @@ fn copy_atomic(src: &Path, target: &Path) -> Result<()> {
 }
 
 /// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
-fn prune(mut dir: &Path, home: &Path) {
-    let cfg = home.join(".config");
-    while dir.starts_with(home) && dir != home && dir != cfg {
+fn prune(dir: &Path, home: &Path) {
+    prune_below(dir, &[home, &home.join(".config")]);
+}
+
+/// Remove empty dirs from `dir` upward until one of `stops` (the first is the root).
+fn prune_below(mut dir: &Path, stops: &[&Path]) {
+    while dir.starts_with(stops[0]) && !stops.contains(&dir) {
         if fs::remove_dir(dir).is_err() {
             break;
         }
