@@ -140,7 +140,7 @@ impl Env {
     }
 
     fn standard() -> Env {
-        Env::with_repo(MANIFEST, &["base", "extended", "windows"])
+        Env::with_repo(MANIFEST, &["base", "extended", "nomatch"])
     }
 
     fn manifest(&self) -> String {
@@ -190,8 +190,8 @@ configs = ["base", "extended"]
 packages = ["base", "extended", "tools"]
 
 [profiles.never]
-when = { os = "windows" }
-configs = ["windows"]
+when = { has_cmd = "dots-no-such-cmd" }
+configs = ["nomatch"]
 
 [packages.base]
 brew = ["git", "fish"]
@@ -548,13 +548,13 @@ fn v15_profiles_come_from_config_only() {
     let e = Env::new();
     assert!(e.fail(&["status"]).contains("dots init"));
     put(&e.repo.join("dots.toml"), MANIFEST);
-    for d in ["base", "extended", "windows"] {
+    for d in ["base", "extended", "nomatch"] {
         fs::create_dir_all(e.repo.join("configs").join(d)).unwrap();
     }
     put(&e.repo.join("configs/base/.zshrc"), "z");
     put(&e.repo.join("configs/extended/.ext"), "x");
 
-    // no --profile: `when` suggests (min is "always"; never is windows-only)
+    // no --profile: `when` suggests (min is "always"; never needs a missing command)
     let out = e.ok(&["init", "--no-install"]);
     assert!(
         out.contains("Linked 1 file") && out.contains("Next:"),
@@ -639,12 +639,12 @@ fn check_validates_and_tries_linking() {
     // before `dots init`: the repo alone, no machine part
     let e = Env::new();
     put(&e.repo.join("dots.toml"), MANIFEST);
-    for d in ["base", "extended", "windows", "parked"] {
+    for d in ["base", "extended", "nomatch", "parked"] {
         put(&e.repo.join("configs").join(d).join(format!(".{d}")), d);
     }
     let out = e.ok(&["check"]);
     assert!(out.contains("dots.toml is valid\n"), "{out}");
-    assert!(out.contains("windows") && out.contains("by hand"), "{out}");
+    assert!(out.contains("nomatch") && out.contains("by hand"), "{out}");
     assert!(out.contains("not set up yet"), "{out}");
     assert!(out.contains("configs/parked/ is in no profile"), "{out}");
     assert!(out.contains("profile") && !out.contains("active"), "{out}");
@@ -655,7 +655,7 @@ fn check_validates_and_tries_linking() {
     let row = |name: &str| out.lines().find(|l| l.contains(name)).unwrap_or("");
     assert!(out.contains("active  profile"), "{out}");
     assert!(
-        row("full").contains('●') && !row("windows").contains('●'),
+        row("full").contains('●') && !row("nomatch").contains('●'),
         "{out}"
     );
     // lists stack one entry per line, under their column heads
@@ -1061,7 +1061,7 @@ fn v25_remove_never_leaves_a_repo_link_to_a_removed_file() {
     // in configs this machine does not use
     symlink(
         "../base/.config/app/a",
-        e.repo.join("configs/windows/.other"),
+        e.repo.join("configs/nomatch/.other"),
     )
     .unwrap();
     e.ok(&["link"]);
@@ -1079,12 +1079,12 @@ fn v25_remove_never_leaves_a_repo_link_to_a_removed_file() {
     }
     let out = e.fail(&["remove", ".config/app/a"]);
     assert!(
-        out.contains("repo/configs/windows/.other links to"),
+        out.contains("repo/configs/nomatch/.other links to"),
         "{out}"
     );
     assert_eq!(snapshot(&e.root), before);
 
-    fs::remove_file(e.repo.join("configs/windows/.other")).unwrap();
+    fs::remove_file(e.repo.join("configs/nomatch/.other")).unwrap();
     for f in ["c", "b", "a"] {
         let p = format!(".config/app/{f}");
         e.ok(&["remove", &p]);

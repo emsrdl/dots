@@ -59,7 +59,7 @@
       ]
     },
     "os": {
-      "description": "macos, linux or windows (aliases mac, darwin, osx, win; case and surrounding spaces ignored).",
+      "description": "macos or linux (aliases mac, darwin, osx; case and surrounding spaces ignored).",
       "anyOf": [
         {
           "type": "string",
@@ -68,14 +68,12 @@
             "mac",
             "darwin",
             "osx",
-            "linux",
-            "windows",
-            "win"
+            "linux"
           ]
         },
         {
           "type": "string",
-          "pattern": "^\\s*([Mm][Aa][Cc]([Oo][Ss])?|[Dd][Aa][Rr][Ww][Ii][Nn]|[Oo][Ss][Xx]|[Ll][Ii][Nn][Uu][Xx]|[Ww][Ii][Nn]([Dd][Oo][Ww][Ss])?)\\s*$"
+          "pattern": "^\\s*([Mm][Aa][Cc]([Oo][Ss])?|[Dd][Aa][Rr][Ww][Ii][Nn]|[Oo][Ss][Xx]|[Ll][Ii][Nn][Uu][Xx])\\s*$"
         }
       ]
     },
@@ -97,7 +95,7 @@
               "additionalProperties": false,
               "properties": {
                 "os": {
-                  "description": "Operating system(s): macos, linux, windows.",
+                  "description": "Operating system(s): macos, linux.",
                   "oneOf": [
                     {
                       "$ref": "#/definitions/os"

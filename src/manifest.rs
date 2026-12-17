@@ -117,7 +117,7 @@ impl TryFrom<Value> for When {
                         "os" => {
                             for o in strings(v, "os")? {
                                 os.push(Os::parse(&o).with_context(|| {
-                                    format!("unknown os `{o}` (use macos, linux, windows)")
+                                    format!("unknown os `{o}` (use macos, linux)")
                                 })?);
                             }
                         }
@@ -877,6 +877,7 @@ pacman = ["ghostty"]
     fn v14_rejects_bad_manifests() {
         for bad in [
             "[profiles.x]\nwhen = { os = \"macso\" }",
+            "[profiles.x]\nwhen = { os = \"windows\" }",
             "[profiles.x]\nwhen = \"sometimes\"",
             "[profiles.x]\nwhen = { profile = \"full\" }",
             "[profiles.x]\nmodulez = [\"a\"]",
