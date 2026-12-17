@@ -92,14 +92,12 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 pub enum Os {
     Mac,
     Linux,
-    Windows,
 }
 
 impl Os {
     pub fn current() -> Os {
         match env::consts::OS {
             "macos" => Os::Mac,
-            "windows" => Os::Windows,
             _ => Os::Linux,
         }
     }
@@ -109,7 +107,6 @@ impl Os {
         match s.trim().to_ascii_lowercase().as_str() {
             "macos" | "mac" | "darwin" | "osx" => Some(Os::Mac),
             "linux" => Some(Os::Linux),
-            "windows" | "win" => Some(Os::Windows),
             _ => None,
         }
     }
@@ -118,7 +115,6 @@ impl Os {
         match self {
             Os::Mac => "macos",
             Os::Linux => "linux",
-            Os::Windows => "windows",
         }
     }
 }

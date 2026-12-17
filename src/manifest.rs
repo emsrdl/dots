@@ -41,13 +41,15 @@ fn setup_scripts(repo: &Path) -> Vec<String> {
 }
 const BUILTIN_IGNORE: &[&str] = &[".git", ".gitkeep", ".DS_Store"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "Value")]
 pub enum When {
     Always,
     If { os: Vec<Os>, has_cmd: Vec<String> },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Profile {
     pub when: Option<When>,
     pub configs: Vec<String>,
@@ -56,19 +58,16 @@ pub struct Profile {
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Packages {
-    #[serde(default)]
     pub brew: Vec<String>,
-    #[serde(default)]
     pub pacman: Vec<String>,
-    #[serde(default)]
     pub apt: Vec<String>,
-    #[serde(default)]
     pub mise: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
 pub struct Manifest {
     pub ignore: Vec<String>,
     pub profiles: BTreeMap<String, Profile>,
@@ -81,29 +80,6 @@ pub struct Selection {
     pub configs: Vec<String>,
     pub packages: Vec<String>,
     pub setup: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Raw {
-    #[serde(default)]
-    ignore: Vec<String>,
-    #[serde(default)]
-    profiles: BTreeMap<String, RawProfile>,
-    #[serde(default)]
-    packages: BTreeMap<String, Packages>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawProfile {
-    when: Option<Value>,
-    #[serde(default)]
-    configs: Vec<String>,
-    #[serde(default)]
-    packages: Vec<String>,
-    #[serde(default)]
-    setup: Vec<String>,
 }
 
 fn valid_name(s: &str) -> bool {
@@ -127,28 +103,32 @@ fn strings(v: &Value, what: &str) -> Result<Vec<String>> {
     }
 }
 
-fn parse_when(v: &Value) -> Result<When> {
-    match v {
-        Value::String(s) if s == "always" => Ok(When::Always),
-        Value::Table(t) => {
-            let mut os = Vec::new();
-            let mut has_cmd = Vec::new();
-            for (k, v) in t {
-                match k.as_str() {
-                    "os" => {
-                        for o in strings(v, "os")? {
-                            os.push(Os::parse(&o).with_context(|| {
-                                format!("unknown os `{o}` (use macos, linux, windows)")
-                            })?);
+impl TryFrom<Value> for When {
+    type Error = anyhow::Error;
+
+    fn try_from(v: Value) -> Result<When> {
+        match &v {
+            Value::String(s) if s == "always" => Ok(When::Always),
+            Value::Table(t) => {
+                let mut os = Vec::new();
+                let mut has_cmd = Vec::new();
+                for (k, v) in t {
+                    match k.as_str() {
+                        "os" => {
+                            for o in strings(v, "os")? {
+                                os.push(Os::parse(&o).with_context(|| {
+                                    format!("unknown os `{o}` (use macos, linux)")
+                                })?);
+                            }
                         }
+                        "has_cmd" => has_cmd = strings(v, "has_cmd")?,
+                        _ => bail!("unknown key `when.{k}` (use os, has_cmd)"),
                     }
-                    "has_cmd" => has_cmd = strings(v, "has_cmd")?,
-                    _ => bail!("unknown key `when.{k}` (use os, has_cmd)"),
                 }
+                Ok(When::If { os, has_cmd })
             }
-            Ok(When::If { os, has_cmd })
+            _ => bail!("`when` must be \"always\" or a table like {{ os = \"macos\" }}"),
         }
-        _ => bail!("`when` must be \"always\" or a table like {{ os = \"macos\" }}"),
     }
 }
 
@@ -191,36 +171,8 @@ impl Manifest {
     /// Everything but references: a profile may list packages whose table is
     /// still missing. For `dots new`, which creates exactly those.
     pub fn parse_for_repair(src: &str) -> Result<Manifest> {
-        let m = Manifest::from_toml(src)?;
+        let m: Manifest = toml::from_str(src)?;
         m.validate_shape()?;
-        Ok(m)
-    }
-
-    fn from_toml(src: &str) -> Result<Manifest> {
-        let raw: Raw = toml::from_str(src)?;
-        let mut profiles = BTreeMap::new();
-        for (name, p) in raw.profiles {
-            let when = p
-                .when
-                .as_ref()
-                .map(parse_when)
-                .transpose()
-                .with_context(|| format!("profile `{name}`"))?;
-            profiles.insert(
-                name,
-                Profile {
-                    when,
-                    configs: p.configs,
-                    packages: p.packages,
-                    setup: p.setup,
-                },
-            );
-        }
-        let m = Manifest {
-            ignore: raw.ignore,
-            profiles,
-            packages: raw.packages,
-        };
         Ok(m)
     }
 
@@ -925,6 +877,7 @@ pacman = ["ghostty"]
     fn v14_rejects_bad_manifests() {
         for bad in [
             "[profiles.x]\nwhen = { os = \"macso\" }",
+            "[profiles.x]\nwhen = { os = \"windows\" }",
             "[profiles.x]\nwhen = \"sometimes\"",
             "[profiles.x]\nwhen = { profile = \"full\" }",
             "[profiles.x]\nmodulez = [\"a\"]",
@@ -1160,5 +1113,15 @@ pacman = ["ghostty"]
         std::fs::write(r.join(MANIFEST), "[profile.mac]\nconfigs = [\"mac\"]\n").unwrap();
         let e = format!("{:#}", Manifest::load(r).unwrap_err());
         assert!(e.contains("profile") && e.contains(DOCS_URL), "{e}");
+        std::fs::write(
+            r.join(MANIFEST),
+            "[profiles.p]\nwhen = { os = \"macso\" }\n",
+        )
+        .unwrap();
+        let e = format!("{:#}", Manifest::load(r).unwrap_err());
+        assert!(
+            e.contains("line 2") && e.contains("unknown os `macso`"),
+            "{e}"
+        );
     }
 }

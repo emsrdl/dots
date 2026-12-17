@@ -1,28 +1,37 @@
 //! `dots`: pull → link → ask → commit and push.
 
 use anyhow::Result;
+use clap::Args;
 
-use super::{App, print_link, print_link_preview, with_terminal};
+use super::{App, Dry, print_link, print_link_preview, with_terminal};
 use crate::git::{self, Git};
 use crate::linker::{LinkOpts, OnConflict};
 use crate::ui::{self, Io};
 
-pub struct SyncOpts {
-    pub dry: bool,
+#[derive(Args, Clone, Default, PartialEq, Eq)]
+pub struct SyncArgs {
+    #[command(flatten)]
+    pub dry: Dry,
+    /// Commit and push without asking
+    #[arg(short = 'y', long)]
     pub yes: bool,
+    /// Commit message
+    #[arg(short, long)]
     pub message: Option<String>,
+    /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
+    #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
     pub on_conflict: OnConflict,
 }
 
-pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
+pub fn cmd_sync(app: &App, a: &SyncArgs) -> Result<()> {
     let git = Git::new(&app.repo);
     let is_repo = git.is_repo();
     let opts = LinkOpts {
-        dry: a.dry,
+        dry: a.dry.dry,
         on_conflict: a.on_conflict,
     };
 
-    if a.dry {
+    if opts.dry {
         let m = app.manifest()?;
         let sel = app.selection(&m)?;
         outln!("Dry run · nothing changed");

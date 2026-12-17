@@ -167,28 +167,6 @@ struct NewArgs {
     profile: Option<String>,
 }
 
-#[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
-struct Dry {
-    /// Preview only, change nothing
-    #[arg(long = "dry", visible_alias = "dry-run")]
-    dry: bool,
-}
-
-#[derive(Args, Clone, Default, PartialEq, Eq)]
-struct SyncArgs {
-    #[command(flatten)]
-    dry: Dry,
-    /// Commit and push without asking
-    #[arg(short = 'y', long)]
-    yes: bool,
-    /// Commit message
-    #[arg(short, long)]
-    message: Option<String>,
-    /// What to do with files that differ from the dotfiles repo: prompt, abort, adopt, restore
-    #[arg(long, value_enum, default_value_t = OnConflict::Prompt, hide_possible_values = true)]
-    on_conflict: OnConflict,
-}
-
 fn run() -> Result<()> {
     let cli = Cli::parse();
     // Top-level flags are the implicit sync; `--dir` stays global.
@@ -200,14 +178,7 @@ fn run() -> Result<()> {
     ui::set_verbose(cli.verbose);
     let dir = cli.dir.as_deref();
     let Some(cmd) = cli.cmd else {
-        let s = cli.sync;
-        let opts = SyncOpts {
-            dry: s.dry.dry,
-            yes: s.yes,
-            message: s.message,
-            on_conflict: s.on_conflict,
-        };
-        return cmd_sync(&App::load(dir)?, &opts);
+        return cmd_sync(&App::load(dir)?, &cli.sync);
     };
     match cmd {
         Cmd::Init {

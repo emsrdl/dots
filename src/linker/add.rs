@@ -10,7 +10,6 @@ use super::{Linker, symlink_atomic, tilde, walk};
 use crate::manifest::{CONFIGS_DIR, Ignore, configs_dir};
 use crate::state::{self, State};
 use crate::ui::{self, Io, Mark};
-use crate::util;
 
 impl Linker<'_> {
     pub fn add(&self, path: &Path, to: &str, force: bool, io: &mut Io) -> Result<()> {
@@ -24,14 +23,7 @@ impl Linker<'_> {
                 }
             );
         }
-        let abs = util::expand_path(path, self.home)?;
-        let rel = match abs.strip_prefix(self.home) {
-            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
-            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
-        };
-        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
-            bail!("{} is inside the repo; refusing", abs.display());
-        }
+        let (abs, rel) = self.home_path(path)?;
         if abs.starts_with(state::dir(self.home)) {
             bail!("{} is dots' own state; refusing", abs.display());
         }

@@ -2,15 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::{App, with_terminal};
 use crate::linker::RemoveOpts;
-use crate::util;
 
 pub fn cmd_remove(app: &App, path: &Path, opts: RemoveOpts) -> Result<()> {
     let m = app.manifest()?;
     let sel = app.selection(&m)?;
-    let abs = util::expand_path(path, &app.home).context("resolving path")?;
-    with_terminal(|io| app.linker(&m, &sel).remove(&abs, opts, io))
+    with_terminal(|io| app.linker(&m, &sel).remove(path, opts, io))
 }
