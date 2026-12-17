@@ -361,8 +361,12 @@ impl Git {
     pub fn show_uncommitted(&self) -> Result<()> {
         use std::os::unix::process::ExitStatusExt;
         let (from, to) = self.uncommitted_trees()?;
-        let st = self
-            .cmd()
+        let mut c = self.cmd();
+        // git's default `LESS=FRX` leaves the diff on screen after `q`.
+        if std::env::var_os("LESS").is_none() {
+            c.env("LESS", "FR");
+        }
+        let st = c
             .args(["diff", "--stat", "--patch", &from, &to])
             .status()
             .context("running git (is it installed?)")?;
