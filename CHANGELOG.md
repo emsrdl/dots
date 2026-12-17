@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/emsrdl/dots/compare/v0.9.0...v0.10.0) (2026-12-17)
+
+
+### Features
+
+* dots check shows one block per profile in narrow terminals ([#42](https://github.com/emsrdl/dots/issues/42)) ([4b27d30](https://github.com/emsrdl/dots/commit/4b27d30b32ab79ebc8efb8a779c586b64a794332))
+* dots remove, and one question before commit and push ([#44](https://github.com/emsrdl/dots/issues/44)) ([0b60733](https://github.com/emsrdl/dots/commit/0b60733abe2f4a66123bb8eda0a52ff590e558c6))
+
 ## [0.9.0](https://github.com/emsrdl/dots/compare/v0.8.0...v0.9.0) (2026-12-14)
 
 
