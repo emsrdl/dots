@@ -534,30 +534,18 @@ pub fn run(
 
     for script in &plan.scripts {
         let name = script_name(script, repo);
-        if !script.is_file() {
-            let stem = name.trim_end_matches(".sh");
-            x.diag(
-                &ui::fail(&format!(
-                    "{}{name}: missing (create it with `dots new setup {stem}`)",
-                    label("setup")
-                )),
-                "",
-            )?;
-            x.failed.push(format!("setup/{name}"));
-            continue;
-        }
         let t = Instant::now();
-        // Scripts keep the terminal: they may prompt (chsh, installers).
-        let res = x.runner.run(&setup_step(script, repo, env.os), false);
-        let code = match res {
-            Ok((c, _)) => c,
-            Err(e) => {
-                x.diag(&ui::fail(&format!("{}{name}: {e:#}", label("setup"))), "")?;
-                x.failed.push(format!("setup/{name}"));
-                continue;
+        let outcome = if script.is_file() {
+            // Scripts keep the terminal: they may prompt (chsh, installers).
+            match x.runner.run(&setup_step(script, repo, env.os), false) {
+                Ok((code, _)) => setup_outcome(code),
+                Err(e) => Err(format!("{e:#}")),
             }
+        } else {
+            let stem = name.trim_end_matches(".sh");
+            Err(format!("missing (create it with `dots new setup {stem}`)"))
         };
-        match setup_outcome(code) {
+        match outcome {
             Ok(msg) => x.line(&ui::done(&format!(
                 "{}{name} {msg}{}",
                 label("setup"),

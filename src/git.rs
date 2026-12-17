@@ -187,6 +187,17 @@ impl Git {
         check(out, &args.join(" "))
     }
 
+    /// Trimmed output; `None` on failure or if there is none.
+    fn line(&self, args: &[&str]) -> Option<String> {
+        let s = self.read(args).ok()?.trim().to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// Number of commits in `range`.
+    fn count(&self, range: &str) -> Result<usize> {
+        Ok(self.read(&["rev-list", "--count", range])?.trim().parse()?)
+    }
+
     /// Quiet unless `-v`; see `exec`.
     fn run(&self, args: &[&str]) -> Result<String> {
         let mut c = self.cmd();
@@ -215,41 +226,33 @@ impl Git {
         self.read(&["init", "-b", "main"]).map(|_| ())
     }
 
-    fn remotes(&self) -> Result<Vec<String>> {
-        Ok(self
-            .read(&["remote"])?
-            .lines()
-            .map(str::to_string)
-            .filter(|s| !s.is_empty())
-            .collect())
+    /// `origin`, else the first remote.
+    fn default_remote(&self) -> Result<Option<String>> {
+        let remotes = self.read(&["remote"])?;
+        let names: Vec<&str> = remotes.lines().collect();
+        let origin = names.iter().find(|r| **r == "origin");
+        Ok(origin.or(names.first()).map(|r| r.to_string()))
     }
 
     pub fn has_remote(&self) -> bool {
-        self.remotes().map(|r| !r.is_empty()).unwrap_or(false)
+        self.default_remote().is_ok_and(|r| r.is_some())
     }
 
     /// Upstream of the current branch, e.g. `origin/main`.
     pub fn upstream(&self) -> Option<String> {
-        self.read(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        self.line(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
     }
 
     fn has_commits(&self) -> bool {
-        self.ok(&["rev-parse", "--verify", "-q", "HEAD"])
+        self.head().is_some()
     }
 
     pub fn branch(&self) -> Option<String> {
-        self.read(&["symbolic-ref", "--short", "-q", "HEAD"])
-            .ok()
-            .map(|s| s.trim().to_string())
+        self.line(&["symbolic-ref", "--short", "-q", "HEAD"])
     }
 
     fn head(&self) -> Option<String> {
-        self.read(&["rev-parse", "-q", "--verify", "HEAD"])
-            .ok()
-            .map(|s| s.trim().to_string())
+        self.line(&["rev-parse", "-q", "--verify", "HEAD"])
     }
 
     /// `git pull --autostash`; `None` without an upstream. Counts only commits
@@ -271,11 +274,7 @@ impl Git {
             );
         }
         let commits = match before {
-            Some(b) => self
-                .read(&["rev-list", "--count", &format!("{b}..@{{u}}")])?
-                .trim()
-                .parse()
-                .unwrap_or(0),
+            Some(b) => self.count(&format!("{b}..@{{u}}"))?,
             None => 0,
         };
         Ok(Some(Pulled {
@@ -428,10 +427,7 @@ impl Git {
             Some(u) => format!("{u}..HEAD"),
             None => "HEAD".into(),
         };
-        Ok(self
-            .read(&["rev-list", "--count", &range])?
-            .trim()
-            .parse()?)
+        self.count(&range)
     }
 
     /// Upstream commits not yet in HEAD (as of the last fetch).
@@ -439,10 +435,7 @@ impl Git {
         if self.upstream().is_none() || !self.has_commits() {
             return Ok(0);
         }
-        Ok(self
-            .read(&["rev-list", "--count", "HEAD..@{u}"])?
-            .trim()
-            .parse()?)
+        self.count("HEAD..@{u}")
     }
 
     /// Commits `push` would send: `<push target>..HEAD`, all of HEAD when the
@@ -461,10 +454,7 @@ impl Git {
         if !self.has_commits() {
             return Ok(0);
         }
-        Ok(self
-            .read(&["rev-list", "--count", &self.outgoing_range()])?
-            .trim()
-            .parse()?)
+        self.count(&self.outgoing_range())
     }
 
     /// `--stat` of the last commit (for `-v`).
@@ -473,10 +463,7 @@ impl Git {
     }
 
     fn config(&self, key: &str) -> Option<String> {
-        self.read(&["config", "--get", key])
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        self.line(&["config", "--get", key])
     }
 
     /// Where `push` sends commits, e.g. `origin/main`, honouring
@@ -493,14 +480,7 @@ impl Git {
             .config(&format!("branch.{branch}.pushRemote"))
             .or_else(|| self.config("remote.pushDefault"))
             .or(up_remote.clone())
-            .or_else(|| {
-                let remotes = self.remotes().ok()?;
-                remotes
-                    .iter()
-                    .find(|r| *r == "origin")
-                    .or(remotes.first())
-                    .cloned()
-            })?;
+            .or_else(|| self.default_remote().ok()?)?;
         match upstream {
             Some(u) if Some(&remote) == up_remote.as_ref() => Some(u),
             _ => Some(format!("{remote}/{branch}")),
@@ -513,11 +493,10 @@ impl Git {
             self.run(&["push"])?;
             return Ok(true);
         }
-        let remotes = self.remotes()?;
-        let Some(remote) = remotes.iter().find(|r| *r == "origin").or(remotes.first()) else {
+        let Some(remote) = self.default_remote()? else {
             return Ok(false);
         };
-        self.run(&["push", "-u", remote, "HEAD"])?;
+        self.run(&["push", "-u", &remote, "HEAD"])?;
         Ok(true)
     }
 }
@@ -665,6 +644,7 @@ mod tests {
             .unwrap();
         g.read(&["remote", "add", "fork", fork.to_str().unwrap()])
             .unwrap();
+        assert_eq!(g.default_remote().unwrap().as_deref(), Some("origin"));
         g.read(&["config", "branch.main.pushRemote", "fork"])
             .unwrap();
         assert_eq!(g.push_target().as_deref(), Some("fork/main"));

@@ -23,18 +23,26 @@ pub use link::{cmd_link, cmd_unlink};
 pub use new::cmd_new;
 pub use remove::cmd_remove;
 pub use status::cmd_status;
-pub use sync::{SyncOpts, cmd_sync};
+pub use sync::{SyncArgs, cmd_sync};
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use clap::Args;
 
 use crate::config::Config;
 use crate::linker::{self, LinkOpts, LinkResult, Linker};
 use crate::manifest::{MANIFEST, Manifest, Selection};
 use crate::ui::Io;
 use crate::{ui, util};
+
+#[derive(Args, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Dry {
+    /// Preview only, change nothing
+    #[arg(long = "dry", visible_alias = "dry-run")]
+    pub dry: bool,
+}
 
 /// A machine set up with `dots init`: its config and repo.
 pub struct App {

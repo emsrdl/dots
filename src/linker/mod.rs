@@ -233,6 +233,23 @@ impl<'a> Linker<'a> {
         fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) && self.owned(p)
     }
 
+    /// A path the user typed, absolute and relative to `$HOME`. `~` is `$HOME`,
+    /// relative paths start at the cwd; outside `$HOME` or in the repo is an error.
+    fn home_path(&self, path: &Path) -> Result<(PathBuf, PathBuf)> {
+        let abs = util::expand_path(path, self.home)?;
+        let rel = match abs.strip_prefix(self.home) {
+            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
+            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
+        };
+        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
+            bail!(
+                "{} is inside the repo; pass its path in $HOME",
+                abs.display()
+            );
+        }
+        Ok((abs, rel))
+    }
+
     /// Files of configs `name`, relative to their root. `None` if the dir is missing.
     fn configs_files(&self, name: &str) -> Result<Option<Vec<PathBuf>>> {
         let root = configs_dir(self.repo, name);

@@ -38,17 +38,7 @@ impl Linker<'_> {
                 );
             }
         }
-        let abs = util::expand_path(path, self.home)?;
-        let rel = match abs.strip_prefix(self.home) {
-            Ok(r) if !r.as_os_str().is_empty() => r.to_path_buf(),
-            _ => bail!("{} is not inside $HOME; refusing", abs.display()),
-        };
-        if util::canonicalize_parent(&abs).starts_with(&self.repo_c) {
-            bail!(
-                "{} is inside the repo; pass its path in $HOME",
-                abs.display()
-            );
-        }
+        let (abs, rel) = self.home_path(path)?;
 
         let entries = self.entries(&rel, opts.from)?;
         if entries.is_empty() {
