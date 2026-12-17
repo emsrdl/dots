@@ -1,6 +1,7 @@
 //! Thin wrapper over the system `git` binary (never libgit2): keeps the user's
 //! SSH agent, credential helpers and config (`pull.rebase`, signing, …).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -285,7 +286,8 @@ impl Git {
 
     /// `git status --short` output (empty = clean).
     pub fn status_short(&self) -> Result<String> {
-        self.read(&["status", "--short"])
+        // Porcelain: the same lines, whatever `status.*` the user configured.
+        self.read(&["status", "--porcelain"])
     }
 
     /// Number of files `commit_all` would commit (edits inside submodules are not).
@@ -293,7 +295,7 @@ impl Git {
         Ok(self
             .read(&[
                 "status",
-                "--short",
+                "--porcelain",
                 "--untracked-files=all",
                 "--ignore-submodules=dirty",
             ])?
@@ -307,49 +309,74 @@ impl Git {
         if !self.is_repo() || !self.has_commits() {
             return Ok(paths.to_vec());
         }
-        let list = |args: &[&str]| -> Result<String> {
-            let mut all = vec!["--literal-pathspecs"];
-            all.extend(args);
-            all.push("--");
-            all.extend(paths.iter().map(String::as_str));
-            self.read(&all)
+        let names = |args: &[&str]| -> Result<BTreeSet<String>> {
+            Ok(self.read(args)?.split('\0').map(str::to_string).collect())
         };
-        let known = list(&["ls-tree", "-z", "--name-only", "HEAD"])?;
-        let known: Vec<&str> = known.split('\0').collect();
+        let held = names(&["ls-tree", "-r", "-z", "--name-only", "HEAD"])?;
         // `status`, not `diff`: diff rewrites the index despite GIT_OPTIONAL_LOCKS (V13).
-        let changed = list(&[
+        let changed = names(&[
             "status",
             "-z",
             "--porcelain",
             "--no-renames",
             "--untracked-files=no",
         ])?;
-        let changed: Vec<&str> = changed.split('\0').filter_map(|l| l.get(3..)).collect();
+        // Edits of skip-worktree / assume-unchanged files are invisible to `status`.
+        let flagged = names(&["ls-files", "-v", "-z"])?;
+        let unsafe_paths: BTreeSet<&str> = changed
+            .iter()
+            .filter_map(|l| l.get(3..))
+            .chain(
+                flagged
+                    .iter()
+                    .filter(|l| !l.starts_with("H "))
+                    .filter_map(|l| l.get(2..)),
+            )
+            .collect();
         Ok(paths
             .iter()
-            .filter(|p| !known.contains(&p.as_str()) || changed.contains(&p.as_str()))
+            .filter(|p| !held.contains(*p) || unsafe_paths.contains(p.as_str()))
             .cloned()
             .collect())
+    }
+
+    /// Whether the next `commit_all` leaves any file in `dir`, so that the
+    /// folder exists in other clones.
+    pub fn keeps(&self, dir: &str) -> Result<bool> {
+        let files = self.read(&[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            dir,
+        ])?;
+        Ok(files
+            .split_terminator('\0')
+            .any(|f| self.dir.join(f).symlink_metadata().is_ok()))
     }
 
     /// Shows what `commit_all` would commit (stat + patch, new files included)
     /// in git's pager.
     pub fn show_uncommitted(&self) -> Result<()> {
-        self.with_all_staged(|mut c| {
-            let st = c
-                .args(["diff", "--cached", "--stat", "--patch"])
-                .status()
-                .context("running git (is it installed?)")?;
-            if !st.success() {
-                bail!("git diff failed");
-            }
-            Ok(())
-        })
+        use std::os::unix::process::ExitStatusExt;
+        let (from, to) = self.uncommitted_trees()?;
+        let st = self
+            .cmd()
+            .args(["diff", "--stat", "--patch", &from, &to])
+            .status()
+            .context("running git (is it installed?)")?;
+        // SIGPIPE: the pager was closed before the end of the diff.
+        if !st.success() && st.signal() != Some(13) && st.code() != Some(128 + 13) {
+            bail!("git diff failed");
+        }
+        Ok(())
     }
 
-    /// Runs `f` with a git command that sees every change as staged, in a
+    /// The trees before and after the next `commit_all`. Stages into a
     /// temporary copy of the index; the real one stays as it is.
-    fn with_all_staged<T>(&self, f: impl FnOnce(Command) -> Result<T>) -> Result<T> {
+    fn uncommitted_trees(&self) -> Result<(String, String)> {
         let index = self
             .dir
             .join(self.read(&["rev-parse", "--git-path", "index"])?.trim());
@@ -359,21 +386,26 @@ impl Git {
                 std::fs::copy(&index, &tmp)
                     .with_context(|| format!("copying {}", index.display()))?;
             }
-            let git = || {
-                let mut c = self.cmd();
-                c.env("GIT_INDEX_FILE", &tmp);
-                c
+            let git = |args: &[&str]| {
+                let out = self
+                    .cmd()
+                    .env("GIT_INDEX_FILE", &tmp)
+                    .args(args)
+                    .output()
+                    .context("running git (is it installed?)")?;
+                check(out, &args.join(" "))
             };
-            let out = git()
-                .args(["add", "-A"])
-                .output()
-                .context("running git (is it installed?)")?;
-            check(out, "add -A")?;
-            f(git())
+            git(&["add", "-A"])?;
+            git(&["write-tree"])
         };
-        let res = staged();
+        let to = staged();
         let _ = std::fs::remove_file(&tmp);
-        res
+        let from = if self.has_commits() {
+            "HEAD".into()
+        } else {
+            self.read(&["hash-object", "-t", "tree", "/dev/null"])?
+        };
+        Ok((from.trim().into(), to?.trim().into()))
     }
 
     /// `git add -A && git commit -m <msg>`; `None` if there was nothing to commit.
@@ -525,20 +557,22 @@ mod tests {
     }
 
     #[test]
-    fn all_staged_diff_includes_new_files_and_keeps_the_index() {
+    fn uncommitted_diff_includes_new_files_and_keeps_the_index() {
         let tmp = tempfile::tempdir().unwrap();
         let g = Git::new(tmp.path());
         g.init().unwrap();
         configure(&g);
         let diff = || {
-            g.with_all_staged(|mut c| check(c.args(["diff", "--cached"]).output().unwrap(), "diff"))
-                .unwrap()
+            let (from, to) = g.uncommitted_trees().unwrap();
+            g.read(&["diff", &from, &to]).unwrap()
         };
         let put = |f: &str, s: &str| std::fs::write(tmp.path().join(f), s).unwrap();
         put("a", "one\n");
         assert!(diff().contains("+one"), "before the first commit");
         g.commit_all("a").unwrap();
+        g.read(&["config", "status.branch", "true"]).unwrap();
         assert_eq!(g.uncommitted().unwrap(), 0);
+        assert!(g.status_short().unwrap().is_empty());
 
         put("a", "two\n");
         std::fs::create_dir(tmp.path().join("d")).unwrap();
@@ -583,6 +617,14 @@ mod tests {
             g.not_in_head(&all).unwrap(),
             ["changed", "staged", "new", "ignored"]
         );
+
+        // edits hidden from `git status`
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            g.read(&["update-index", flag, "clean file"]).unwrap();
+            assert!(g.not_in_head(&all).unwrap().contains(&all[0]), "{flag}");
+            let no = flag.replace("--", "--no-");
+            g.read(&["update-index", &no, "clean file"]).unwrap();
+        }
 
         // same content, new mtime: clean, and the index is not refreshed (V13)
         let index = || std::fs::read(tmp.path().join(".git/index")).unwrap();

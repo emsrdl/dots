@@ -2,7 +2,7 @@
 //! become regular files in `$HOME` again, or with `delete` go from both (git keeps them).
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -213,21 +213,33 @@ impl Linker<'_> {
     }
 
     fn remove_files(&self, entries: &[Entry], delete: bool, state: &mut State) -> Result<()> {
+        // All copies are on disk before the first repo file goes: repo files
+        // may link to each other, and may exist nowhere else.
+        if !delete {
+            for e in entries {
+                copy_atomic(&e.src, &self.home.join(&e.rel))?;
+            }
+            for e in entries {
+                let target = self.home.join(&e.rel);
+                File::open(&target)
+                    .and_then(|f| f.sync_all())
+                    .with_context(|| format!("syncing {}", target.display()))?;
+                if let Some(d) = target.parent().and_then(|p| File::open(p).ok()) {
+                    let _ = d.sync_all();
+                }
+            }
+        }
         for e in entries {
             let target = self.home.join(&e.rel);
-            // The repo file goes last: a crash in between leaves a copy or a
-            // missing link, both of which the next `dots link` repairs.
             if delete {
                 fs::remove_file(&target)
                     .with_context(|| format!("removing {}", target.display()))?;
-            } else {
-                copy_atomic(&e.src, &target)?;
+                if let Some(p) = target.parent() {
+                    prune(p, self.home);
+                }
             }
             fs::remove_file(&e.src).with_context(|| format!("removing {}", e.src.display()))?;
             state.managed_links.remove(&e.rel);
-            if delete && let Some(p) = target.parent() {
-                prune(p, self.home);
-            }
             if let Some(p) = e.src.parent() {
                 prune_below(p, &[&configs_dir(self.repo, e.configs)]);
             }
@@ -238,11 +250,15 @@ impl Linker<'_> {
     /// Git drops empty folders, and a missing configs folder stops the other
     /// machines from removing their links (V24): keep an emptied one.
     fn keep_folder(&self, name: &str) -> Result<()> {
-        if self.configs_files(name)?.is_some_and(|f| f.is_empty()) {
-            let keep = configs_dir(self.repo, name).join(".gitkeep");
-            if !keep.exists() {
-                fs::write(&keep, "").with_context(|| format!("creating {}", keep.display()))?;
-            }
+        let git = Git::new(self.repo);
+        let kept = if git.is_repo() {
+            git.keeps(&format!("{CONFIGS_DIR}/{name}"))?
+        } else {
+            self.configs_files(name)?.is_some_and(|f| !f.is_empty())
+        };
+        let keep = configs_dir(self.repo, name).join(".gitkeep");
+        if !kept && !keep.exists() {
+            fs::write(&keep, "").with_context(|| format!("creating {}", keep.display()))?;
         }
         Ok(())
     }

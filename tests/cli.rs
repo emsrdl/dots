@@ -1038,6 +1038,19 @@ fn v25_remove_delete_needs_committed_files() {
 }
 
 #[test]
+fn v25_remove_handles_repo_files_that_link_to_each_other() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.config/app/a"), "a");
+    symlink("a", e.repo.join("configs/base/.config/app/b")).unwrap();
+    e.ok(&["link"]);
+    e.ok(&["remove", ".config/app"]);
+    for f in ["a", "b"] {
+        let p = e.home.join(".config/app").join(f);
+        assert!(!is_link(&p) && fs::read_to_string(&p).unwrap() == "a");
+    }
+}
+
+#[test]
 fn v25_remove_folder_shared_by_several_configs() {
     let e = Env::standard();
     put(&e.repo.join("configs/base/.config/fish/a.fish"), "a");
@@ -1109,7 +1122,9 @@ fn v25_other_machines_drop_the_links_of_removed_files() {
     b.ok(&["init", url, "--profile", "full", "--no-install"]);
     assert!(is_link(&b.home.join(".config/app/conf")));
 
-    // the last file of `extended`: its folder must survive the pull (V24)
+    // the last committed file of `extended`: its folder must survive the pull (V24)
+    put(&a.repo.join(".git/info/exclude"), ".secret\n");
+    put(&a.repo.join("configs/extended/.secret"), "s");
     a.ok(&["remove", ".config/app"]);
     a.ok(&["-y"]);
     let out = b.ok(&[]);

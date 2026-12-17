@@ -158,9 +158,7 @@ impl LinkResult {
         }
         let mut lines = ui::capped(&all);
         if let Some(dir) = &self.backup {
-            lines.push(format!(
-                "  Your replaced version is saved in {dir}/ (dots never deletes it)"
-            ));
+            lines.push(format!("  Your replaced version is saved in {dir}/"));
         }
         lines
     }
