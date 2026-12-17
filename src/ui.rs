@@ -171,6 +171,15 @@ impl Io<'_> {
         Ok(Some(line.trim().to_string()))
     }
 
+    /// Erases the answered question above the cursor (real terminal only), so
+    /// asking it again does not stack it up.
+    pub fn forget_question(&mut self) -> Result<()> {
+        if self.raw && io::stderr().is_terminal() {
+            write!(self.err, "\x1b[1A\r\x1b[2K")?;
+        }
+        Ok(())
+    }
+
     /// One of `keys`; Enter picks `default` (ignored without one), end of
     /// piped input `None`. On a TTY a single keypress, no Enter, echoed;
     /// other keys are ignored, Ctrl-C / Ctrl-D abort. Piped: the first
