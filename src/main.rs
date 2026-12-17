@@ -27,7 +27,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 
 use crate::commands::*;
-use crate::linker::{LinkOpts, OnConflict};
+use crate::linker::{LinkOpts, OnConflict, RemoveOpts};
 use crate::manifest::Kind;
 
 #[derive(Parser)]
@@ -50,7 +50,7 @@ struct Cli {
 
     #[command(
         flatten,
-        next_help_heading = "Sync (`dots` without a command: pull, link, commit, ask to push)"
+        next_help_heading = "Sync (`dots` without a command: pull, link, ask, commit and push)"
     )]
     sync: SyncArgs,
 }
@@ -104,6 +104,21 @@ enum Cmd {
         /// Skip the large/secret-file confirmation
         #[arg(long)]
         force: bool,
+    },
+    /// Move a file or folder out of configs back into $HOME
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// File or folder under $HOME
+        #[arg(value_hint = ValueHint::AnyPath)]
+        path: PathBuf,
+        /// Only files of these configs, if a folder has files from several (repeatable)
+        #[arg(long, value_name = "CONFIGS")]
+        from: Vec<String>,
+        /// Delete from the repo and from $HOME (a backup is kept in ~/.local/state/dots/backups)
+        #[arg(long)]
+        delete: bool,
+        #[command(flatten)]
+        dry: Dry,
     },
     /// Create configs, packages or a setup script, and list it in a profile
     New {
@@ -163,7 +178,7 @@ struct Dry {
 struct SyncArgs {
     #[command(flatten)]
     dry: Dry,
-    /// Push without asking
+    /// Commit and push without asking
     #[arg(short = 'y', long)]
     yes: bool,
     /// Commit message
@@ -216,6 +231,20 @@ fn run() -> Result<()> {
         ),
         Cmd::Status => cmd_status(&App::load(dir)?),
         Cmd::Add { path, to, force } => cmd_add(&App::load(dir)?, &path, &to, force),
+        Cmd::Remove {
+            path,
+            from,
+            delete,
+            dry,
+        } => cmd_remove(
+            &App::load(dir)?,
+            &path,
+            RemoveOpts {
+                from: &from,
+                delete,
+                dry: dry.dry,
+            },
+        ),
         Cmd::New { kind } => {
             let (kind, a) = match kind {
                 NewCmd::Configs(a) => (Kind::Configs, a),

@@ -2,7 +2,7 @@
 
 **Your dotfiles as plain folders. One command keeps every machine in sync.**
 
-dots symlinks your dotfiles repo, a git repo of ordinary config files, into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, commits, and pushes.
+dots symlinks your dotfiles repo, a git repo of ordinary config files, into `$HOME`, file by file. Each machine picks its profiles (`mac`, `arch`, `work` …); dots installs their packages, runs their setup scripts, and a single `dots` pulls, relinks, and, after asking, commits and pushes.
 
 ```console
 $ dots
@@ -11,8 +11,9 @@ $ dots
   + ~/.config/atuin/config.toml
   + ~/.config/zed/keymap.json
   = ~/.config/zed/settings.json
+  ↑ 3 files to commit
+? Commit & push? [y/N/d] y
 ✓ Committed 3 files (+12 −4)
-? Push 1 commit to origin/main? [y]es [N]o [d]iff y
 ✓ Pushed to origin/main
 
 $ dots
@@ -88,6 +89,7 @@ Or grab a binary from [Releases](https://github.com/emsrdl/dots/releases), `mise
 dots init git@github.com:you/dotfiles.git   # new machine: clone, pick profiles, link, install
 dots init                                   # or start a fresh ~/.files
 dots add ~/.config/fish --to base           # bring a config in
+dots remove ~/.config/fish                  # and back out again
 dots                                        # daily sync
 ```
 

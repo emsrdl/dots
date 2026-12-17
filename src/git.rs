@@ -288,6 +288,63 @@ impl Git {
         self.read(&["status", "--short"])
     }
 
+    /// Number of files `commit_all` would commit (edits inside submodules are not).
+    pub fn uncommitted(&self) -> Result<usize> {
+        Ok(self
+            .read(&[
+                "status",
+                "--short",
+                "--untracked-files=all",
+                "--ignore-submodules=dirty",
+            ])?
+            .lines()
+            .count())
+    }
+
+    /// Shows what `commit_all` would commit (stat + patch, new files included)
+    /// in git's pager.
+    pub fn show_uncommitted(&self) -> Result<()> {
+        self.with_all_staged(|mut c| {
+            let st = c
+                .args(["diff", "--cached", "--stat", "--patch"])
+                .status()
+                .context("running git (is it installed?)")?;
+            if !st.success() {
+                bail!("git diff failed");
+            }
+            Ok(())
+        })
+    }
+
+    /// Runs `f` with a git command that sees every change as staged, in a
+    /// temporary copy of the index; the real one stays as it is.
+    fn with_all_staged<T>(&self, f: impl FnOnce(Command) -> Result<T>) -> Result<T> {
+        let index = self
+            .dir
+            .join(self.read(&["rev-parse", "--git-path", "index"])?.trim());
+        let tmp = index.with_file_name(format!("index.dots-tmp.{}", std::process::id()));
+        let staged = || {
+            if index.exists() {
+                std::fs::copy(&index, &tmp)
+                    .with_context(|| format!("copying {}", index.display()))?;
+            }
+            let git = || {
+                let mut c = self.cmd();
+                c.env("GIT_INDEX_FILE", &tmp);
+                c
+            };
+            let out = git()
+                .args(["add", "-A"])
+                .output()
+                .context("running git (is it installed?)")?;
+            check(out, "add -A")?;
+            f(git())
+        };
+        let res = staged();
+        let _ = std::fs::remove_file(&tmp);
+        res
+    }
+
     /// `git add -A && git commit -m <msg>`; `None` if there was nothing to commit.
     pub fn commit_all(&self, msg: &str) -> Result<Option<Stat>> {
         self.read(&["add", "-A"])?;
@@ -345,20 +402,6 @@ impl Git {
             .read(&["rev-list", "--count", &self.outgoing_range()])?
             .trim()
             .parse()?)
-    }
-
-    /// Shows the commits `push` would send (stat + patch) in git's pager.
-    pub fn show_outgoing(&self) -> Result<()> {
-        let range = self.outgoing_range();
-        let st = self
-            .cmd()
-            .args(["log", "--reverse", "--stat", "--patch", &range])
-            .status()
-            .context("running git (is it installed?)")?;
-        if !st.success() {
-            bail!("git log failed");
-        }
-        Ok(())
     }
 
     /// `--stat` of the last commit (for `-v`).
@@ -448,6 +491,40 @@ mod tests {
         assert!(g.status_short().unwrap().is_empty());
         assert!(g.commit_all("noop").unwrap().is_none());
         assert!(!g.push().unwrap(), "push skipped without remote");
+    }
+
+    #[test]
+    fn all_staged_diff_includes_new_files_and_keeps_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let g = Git::new(tmp.path());
+        g.init().unwrap();
+        configure(&g);
+        let diff = || {
+            g.with_all_staged(|mut c| check(c.args(["diff", "--cached"]).output().unwrap(), "diff"))
+                .unwrap()
+        };
+        let put = |f: &str, s: &str| std::fs::write(tmp.path().join(f), s).unwrap();
+        put("a", "one\n");
+        assert!(diff().contains("+one"), "before the first commit");
+        g.commit_all("a").unwrap();
+        assert_eq!(g.uncommitted().unwrap(), 0);
+
+        put("a", "two\n");
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        put("d/x", "new\n");
+        put("d/y", "new\n");
+        assert_eq!(g.uncommitted().unwrap(), 3, "files, not folders");
+        let index = || std::fs::read(tmp.path().join(".git/index")).unwrap();
+        let before = index();
+        let d = diff();
+        assert!(d.contains("-one") && d.contains("+two"), "{d}");
+        assert!(d.contains("b/d/x") && d.contains("b/d/y"), "{d}");
+        assert_eq!(index(), before);
+        let left = std::fs::read_dir(tmp.path().join(".git")).unwrap();
+        assert!(!left.flatten().any(|e| {
+            let n = e.file_name();
+            n.to_string_lossy().contains("dots-tmp")
+        }));
     }
 
     #[test]

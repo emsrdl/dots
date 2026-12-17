@@ -1,4 +1,5 @@
-//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`.
+//! Symlink engine: Plan → Decide → Apply (V2–V7), plus `unlink`; `add` (V11) in `add.rs`,
+//! `remove` (V25) in `remove.rs`.
 //!
 //! - Plan: read-only classification of every target + stale links + hard errors.
 //! - Decide: collect every conflict decision up front (V3); abort = untouched disk.
@@ -193,6 +194,9 @@ pub struct Linker<'a> {
 }
 
 mod add;
+mod remove;
+
+pub use remove::RemoveOpts;
 
 use crate::ui::tilde_rel as tilde;
 
@@ -727,9 +731,13 @@ fn copy_atomic(src: &Path, target: &Path) -> Result<()> {
 }
 
 /// Remove empty dirs from `dir` upward; never `$HOME` or `$HOME/.config` (V7).
-fn prune(mut dir: &Path, home: &Path) {
-    let cfg = home.join(".config");
-    while dir.starts_with(home) && dir != home && dir != cfg {
+fn prune(dir: &Path, home: &Path) {
+    prune_below(dir, &[home, &home.join(".config")]);
+}
+
+/// Remove empty dirs from `dir` upward until one of `stops` (the first is the root).
+fn prune_below(mut dir: &Path, stops: &[&Path]) {
+    while dir.starts_with(stops[0]) && !stops.contains(&dir) {
         if fs::remove_dir(dir).is_err() {
             break;
         }

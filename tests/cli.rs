@@ -747,6 +747,9 @@ fn completions_cover_commands_flags_and_values() {
     for needle in [
         "complete -c dots",
         "-a \"self-update\"",
+        "-a \"remove\"",
+        "-a \"rm\"",
+        "__fish_dots_using_subcommand rm\" -l from",
         "-l on-conflict",
         "adopt\\t'Keep your version and move it into the repo'",
         "(__fish_complete_directories)",
@@ -953,6 +956,150 @@ fn v18_unlink_copy_materializes_files() {
     assert!(is_link(&conf));
 }
 
+// ------------------------------------------------------------------ V25
+
+#[test]
+fn v25_remove_is_the_inverse_of_add() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::standard();
+    let tool = e.home.join(".config/app/bin/tool");
+    put(&tool, "#!/bin/sh");
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    put(&e.home.join(".config/app/conf"), "c");
+    e.ok(&["link"]);
+    let before = snapshot(&e.home.join(".config/app"));
+    e.ok(&["add", ".config/app", "--to", "base"]);
+
+    let linked = snapshot(&e.root);
+    let out = e.ok(&["remove", ".config/app", "--dry-run"]);
+    assert!(out.contains("would move 2 files"), "{out}");
+    e.ok(&["remove", ".config/app", "--delete", "--dry"]);
+    assert_eq!(snapshot(&e.root), linked);
+
+    let out = e.ok(&["remove", ".config/app"]);
+    assert!(
+        out.contains("Moved ~/.config/app out of configs/base (2 files)"),
+        "{out}"
+    );
+    assert_eq!(snapshot(&e.home.join(".config/app")), before);
+    assert_eq!(
+        fs::metadata(&tool).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // emptied folders go, the configs folder stays (and survives in git)
+    assert!(!e.repo.join("configs/base/.config").exists());
+    assert!(e.repo.join("configs/base/.gitkeep").is_file());
+    let st = fs::read_to_string(e.home.join(".local/state/dots/state.toml")).unwrap();
+    assert!(!st.contains("app"), "{st}");
+    e.ok(&["link"]);
+    assert_eq!(snapshot(&e.home.join(".config/app")), before);
+}
+
+#[test]
+fn v25_remove_delete_removes_both_and_keeps_a_backup() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.config/app/conf"), "c");
+    put(&e.repo.join("configs/base/.zshrc"), "z");
+    e.ok(&["link"]);
+    let out = e.ok(&["rm", "~/.config/app/conf", "--delete"]);
+    assert!(out.contains("Deleted") && out.contains("backup: "), "{out}");
+    assert!(!e.home.join(".config/app").exists());
+    assert!(!e.repo.join("configs/base/.config").exists());
+    assert!(is_link(&e.home.join(".zshrc")));
+    let backups = e.home.join(".local/state/dots/backups");
+    let ts = fs::read_dir(&backups).unwrap().next().unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(ts.path().join(".config/app/conf")).unwrap(),
+        "c"
+    );
+}
+
+#[test]
+fn v25_remove_folder_shared_by_several_configs() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.config/fish/a.fish"), "a");
+    put(&e.repo.join("configs/extended/.config/fish/b.fish"), "b");
+    e.ok(&["link"]);
+    let before = snapshot(&e.root);
+    let out = e.fail(&["remove", ".config/fish"]);
+    assert!(
+        out.contains("base (1 file), extended (1 file)") && out.contains("--from"),
+        "{out}"
+    );
+    let out = e.ok(&["remove", ".config/fish", "--dry"]);
+    assert!(out.contains("b.fish (extended)"), "{out}");
+    e.fail(&["remove", ".config/fish", "--from", "nope"]);
+    assert_eq!(snapshot(&e.root), before);
+
+    e.ok(&["remove", ".config/fish", "--from", "extended"]);
+    assert!(!is_link(&e.home.join(".config/fish/b.fish")));
+    assert!(is_link(&e.home.join(".config/fish/a.fish")));
+    let out = e.fail(&["remove", ".config/fish", "--from", "extended"]);
+    assert!(out.contains("no files from configs extended"), "{out}");
+}
+
+#[test]
+fn v25_remove_refusals_change_nothing() {
+    let e = Env::standard();
+    put(&e.repo.join("configs/base/.config/app/a"), "a");
+    put(&e.repo.join("configs/base/.config/app/b"), "b");
+    e.ok(&["link"]);
+    // an app replaced one link with its own version
+    fs::remove_file(e.home.join(".config/app/b")).unwrap();
+    put(&e.home.join(".config/app/b"), "mine");
+    symlink("/etc/hosts", e.home.join(".foreign")).unwrap();
+    put(&e.home.join(".plain"), "p");
+    let before = snapshot(&e.root);
+    for args in [
+        &["remove", ".config/app"][..],
+        &["remove", ".config/app", "--delete"],
+    ] {
+        let out = e.fail(args);
+        assert!(
+            out.contains("~/.config/app/b is not linked") && out.contains("dots link"),
+            "{out}"
+        );
+    }
+    for p in [".foreign", ".plain", ".missing"] {
+        let out = e.fail(&["remove", p, "--delete"]);
+        assert!(out.contains("not managed by dots"), "{out}");
+    }
+    e.fail(&["remove", "/etc/hosts"]);
+    e.fail(&["remove", "~"]);
+    let out = e.fail(&["remove", ".files/configs/base/.config/app/a"]);
+    assert!(out.contains("inside the repo"), "{out}");
+    assert_eq!(snapshot(&e.root), before);
+}
+
+#[test]
+fn v25_other_machines_drop_the_links_of_removed_files() {
+    let a = Env::standard();
+    put(&a.repo.join("configs/base/.zshrc"), "z");
+    put(&a.repo.join("configs/extended/.config/app/conf"), "c");
+    let bare = a.root.join("remote.git");
+    let url = bare.to_str().unwrap();
+    a.git(&a.root, &["init", "--bare", "-b", "main", url]);
+    a.git(&a.repo, &["init", "-b", "main"]);
+    a.git(&a.repo, &["remote", "add", "origin", url]);
+    a.ok(&["-y"]);
+    let b = Env::new();
+    b.ok(&["init", url, "--profile", "full", "--no-install"]);
+    assert!(is_link(&b.home.join(".config/app/conf")));
+
+    // the last file of `extended`: its folder must survive the pull (V24)
+    a.ok(&["remove", ".config/app"]);
+    a.ok(&["-y"]);
+    let out = b.ok(&[]);
+    assert!(out.contains("1 removed"), "{out}");
+    assert!(fs::symlink_metadata(b.home.join(".config/app")).is_err());
+    assert!(is_link(&b.home.join(".zshrc")));
+    assert!(b.ok(&[]).contains("Up to date"));
+    assert_eq!(
+        fs::read_to_string(a.home.join(".config/app/conf")).unwrap(),
+        "c"
+    );
+}
+
 #[test]
 fn add_config_keeps_machine_local_files_out_of_the_repo() {
     let e = Env::with_repo("[profiles.full]\nconfigs = [\"base\"]\n", &["base"]);
@@ -1106,6 +1253,9 @@ fn greenfield_init_then_sync_commits() {
     );
     assert!(e.repo.join("README.md").exists());
     let out = e.ok(&["-m", "first"]);
+    assert!(out.contains("Not committing 3 files"), "{out}");
+    assert_eq!(e.last_commit(), "");
+    let out = e.ok(&["-y", "-m", "first"]);
     assert!(out.contains("Committed 3 files"), "{out}");
     assert_eq!(e.last_commit(), "first");
     assert!(!e.home.join(".gitkeep").exists());
@@ -1137,11 +1287,24 @@ fn sync_pushes_and_second_machine_clones() {
     );
     assert!(is_link(&a.home.join(".zshrc")));
 
-    // non-interactive without -y: commits but does not push
+    // non-interactive without -y: links, but neither commits nor pushes
     put(&a.repo.join("configs/base/.vimrc"), "v");
+    let head = a.last_commit();
+    let out = a.ok(&["-m", "vimrc"]);
+    assert!(out.contains("Not committing 1 file"), "{out}");
+    assert!(is_link(&a.home.join(".vimrc")));
+    assert_eq!(a.last_commit(), head);
+
+    // clean tree with a local commit: only the push is left
+    a.git(&a.repo, &["add", "-A"]);
+    a.git(&a.repo, &["commit", "-qm", "by hand"]);
     let out = a.ok(&[]);
     assert!(out.contains("Not pushing 1 commit"), "{out}");
-    a.ok(&["-y"]);
+    let out = a.ok(&["-y"]);
+    assert!(
+        out.contains("Pushed") && !out.contains("Committed"),
+        "{out}"
+    );
 
     // a pushes again; after a fetch, b's status says it is behind
     let b = Env::new();

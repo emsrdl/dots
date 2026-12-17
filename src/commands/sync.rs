@@ -1,11 +1,11 @@
-//! `dots`: pull → link → commit → ask to push.
+//! `dots`: pull → link → ask → commit and push.
 
 use anyhow::Result;
 
 use super::{App, print_link, print_link_preview, with_terminal};
 use crate::git::{self, Git};
 use crate::linker::{LinkOpts, OnConflict};
-use crate::ui;
+use crate::ui::{self, Io};
 
 pub struct SyncOpts {
     pub dry: bool,
@@ -31,7 +31,7 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
         }
         print_link_preview(&app.link(&m, &sel, opts)?);
         if is_repo {
-            let n = git.status_short()?.lines().count();
+            let n = git.uncommitted()?;
             if n > 0 {
                 outln!("  ↑ {} to commit", ui::count(n, "file", "files"));
             }
@@ -71,11 +71,12 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     if !is_repo {
         return Ok(());
     }
-    let msg = a.message.clone().unwrap_or_else(git::default_message);
-    let commit = git.commit_all(&msg)?;
-    let ahead = if git.has_remote() { git.outgoing()? } else { 0 };
+    let files = git.uncommitted()?;
+    let remote = git.has_remote();
+    let ahead = if remote { git.outgoing()? } else { 0 };
+    let unpushed = ui::count(ahead, "commit", "commits");
 
-    if pulled == 0 && !res.changed() && commit.is_none() && ahead == 0 {
+    if pulled == 0 && !res.changed() && files == 0 && ahead == 0 {
         outln!("{}", ui::done(&format!("Up to date · {}", res.summary())));
         for l in res.lines() {
             outln!("{l}");
@@ -85,53 +86,116 @@ pub fn cmd_sync(app: &App, a: &SyncOpts) -> Result<()> {
     if !res.changed() {
         print_link(&res);
     }
-    match commit {
-        Some(st) => {
-            outln!(
+
+    if files > 0 {
+        let n = ui::count(files, "file", "files");
+        if !a.yes {
+            if !ui::stdin_is_tty() {
+                eprintln!(
+                    "{}",
+                    ui::warn(&format!("Not committing {n}: no terminal to ask (use -y)"))
+                );
+                return Ok(());
+            }
+            let earlier = if ahead > 0 {
+                format!(", {unpushed} to push")
+            } else {
+                String::new()
+            };
+            outln!("  ↑ {n} to commit{earlier}");
+            if !with_terminal(|io| ask_commit(io, remote, || git.show_uncommitted()))? {
+                let repo = ui::tilde(&app.repo, &app.home);
+                outln!("  {}", ui::dim(&format!("not committed, still in {repo}")));
+                return Ok(());
+            }
+        }
+        let msg = a.message.clone().unwrap_or_else(git::default_message);
+        match git.commit_all(&msg)? {
+            Some(st) => {
+                outln!(
+                    "{}",
+                    ui::done(&format!(
+                        "Committed {} (+{} −{})",
+                        ui::count(st.files, "file", "files"),
+                        st.insertions,
+                        st.deletions
+                    ))
+                );
+                if ui::verbose() {
+                    out!("{}", ui::indent(&git.last_commit_stat()?));
+                }
+            }
+            None => outln!("{}", ui::done("Nothing to commit")),
+        }
+    } else if ahead == 0 {
+        outln!("{}", ui::done("Nothing to commit"));
+    } else if !a.yes {
+        if !ui::stdin_is_tty() {
+            eprintln!(
                 "{}",
-                ui::done(&format!(
-                    "Committed {} (+{} −{})",
-                    ui::count(st.files, "file", "files"),
-                    st.insertions,
-                    st.deletions
+                ui::warn(&format!(
+                    "Not pushing {unpushed}: no terminal to ask (use -y)"
                 ))
             );
-            if ui::verbose() {
-                out!("{}", ui::indent(&git.last_commit_stat()?));
-            }
+            return Ok(());
         }
-        None if pulled > 0 || res.changed() => outln!("{}", ui::done("Nothing to commit")),
-        None => {}
-    }
-    if ahead == 0 {
-        return Ok(());
-    }
-    let target = git.push_target().unwrap_or_else(|| "the remote".into());
-    let commits = ui::count(ahead, "commit", "commits");
-    let go = if a.yes {
-        true
-    } else if ui::stdin_is_tty() {
-        let q = format!("Push {commits} to {target}? [y]es [N]o [d]iff");
-        loop {
-            match with_terminal(|io| io.choose(&q, "yYnNdD", Some('n')))? {
-                Some('d' | 'D') => git.show_outgoing()?,
-                k => break matches!(k, Some('y' | 'Y')),
-            }
+        if !with_terminal(|io| io.confirm(&format!("Push {unpushed}?"), false))? {
+            return Ok(());
         }
-    } else {
-        eprintln!(
-            "{}",
-            ui::warn(&format!(
-                "Not pushing {commits}: no terminal to ask (use -y)"
-            ))
-        );
-        false
-    };
-    if go {
+    }
+
+    if remote && git.outgoing()? > 0 {
+        let target = git.push_target().unwrap_or_else(|| "the remote".into());
         let p = ui::progress(&format!("Pushing to {target}"));
         git.push()?;
         drop(p);
         outln!("{}", ui::done(&format!("Pushed to {target}")));
     }
     Ok(())
+}
+
+/// One question for commit and push; `d` shows the diff and asks again.
+fn ask_commit(io: &mut Io, remote: bool, mut diff: impl FnMut() -> Result<()>) -> Result<bool> {
+    let q = if remote {
+        "Commit & push? [y/N/d]"
+    } else {
+        "Commit? [y/N/d]"
+    };
+    loop {
+        match io.choose(q, "yYnNdD", Some('n'))? {
+            Some('d' | 'D') => diff()?,
+            k => return Ok(matches!(k, Some('y' | 'Y'))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(mut input: &[u8]) -> (bool, usize) {
+        let (mut out, mut err, mut shown) = (Vec::new(), Vec::new(), 0);
+        let mut io = Io {
+            interactive: true,
+            raw: false,
+            input: &mut input,
+            out: &mut out,
+            err: &mut err,
+        };
+        let yes = ask_commit(&mut io, true, || {
+            shown += 1;
+            Ok(())
+        });
+        (yes.unwrap(), shown)
+    }
+
+    #[test]
+    fn commit_question_defaults_to_no_and_repeats_after_the_diff() {
+        assert_eq!(answer(b"y\n"), (true, 0));
+        assert_eq!(answer(b"n\n"), (false, 0));
+        assert_eq!(answer(b"\n"), (false, 0));
+        assert_eq!(answer(b""), (false, 0), "end of input");
+        assert_eq!(answer(b"d\nD\ny\n"), (true, 2));
+        assert_eq!(answer(b"d\nn\n"), (false, 1));
+    }
 }

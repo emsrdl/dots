@@ -66,3 +66,4 @@ apply() { chsh -s "$(command -v fish)"; }
 - `[a]dopt` takes the `$HOME` version into the dotfiles repo; `[r]estore` backs it up to `~/.local/state/dots/backups/` and links the repo version; `[s]kip` leaves both; `[q]uit` stops with nothing changed; uppercase applies to all remaining files.
 - Identical copies (apps replacing links on save) silently become links again.
 - Unneeded links are removed and empty folders pruned, never `~` or `~/.config`. `dots unlink` only touches links dots created.
+- `dots remove` only takes files that are linked to the repo; if one is missing or was replaced, nothing changes until `dots link` has settled it. `--delete` backs up to `~/.local/state/dots/backups/` first.
