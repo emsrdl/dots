@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.2](https://github.com/emsrdl/dots/compare/v0.11.1...v0.11.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* the diff opens in the pager and leaves the screen clean ([#50](https://github.com/emsrdl/dots/issues/50)) ([ad56522](https://github.com/emsrdl/dots/commit/ad56522d9fdd8be089ecde4a942635f90d0aaa2a))
+
 ## [0.11.1](https://github.com/emsrdl/dots/compare/v0.11.0...v0.11.1) (2026-12-17)
 
 
