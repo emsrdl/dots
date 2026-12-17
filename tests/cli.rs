@@ -1051,6 +1051,48 @@ fn v25_remove_handles_repo_files_that_link_to_each_other() {
 }
 
 #[test]
+fn v25_remove_never_leaves_a_repo_link_to_a_removed_file() {
+    let e = Env::standard();
+    let app = e.repo.join("configs/base/.config/app");
+    put(&app.join("a"), "a");
+    symlink("a", app.join("b")).unwrap();
+    symlink("b", app.join("c")).unwrap();
+    symlink("loop", app.join("loop")).unwrap();
+    // in configs this machine does not use
+    symlink(
+        "../base/.config/app/a",
+        e.repo.join("configs/windows/.other"),
+    )
+    .unwrap();
+    e.ok(&["link"]);
+    let before = snapshot(&e.root);
+    for args in [
+        &["remove", ".config/app/b"][..],
+        &["rm", ".config/app/b", "--dry"],
+    ] {
+        let out = e.fail(args);
+        assert!(
+            out.contains("app/c links to repo/configs/base/.config/app/b"),
+            "{out}"
+        );
+        assert!(!out.contains("loop") && !out.contains(".other"), "{out}");
+    }
+    let out = e.fail(&["remove", ".config/app/a"]);
+    assert!(
+        out.contains("repo/configs/windows/.other links to"),
+        "{out}"
+    );
+    assert_eq!(snapshot(&e.root), before);
+
+    fs::remove_file(e.repo.join("configs/windows/.other")).unwrap();
+    for f in ["c", "b", "a"] {
+        let p = format!(".config/app/{f}");
+        e.ok(&["remove", &p]);
+        assert_eq!(fs::read_to_string(e.home.join(p)).unwrap(), "a");
+    }
+}
+
+#[test]
 fn v25_remove_folder_shared_by_several_configs() {
     let e = Env::standard();
     put(&e.repo.join("configs/base/.config/fish/a.fish"), "a");

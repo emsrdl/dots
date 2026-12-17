@@ -1,7 +1,7 @@
 //! `dots remove`: the way back from `dots add` (V25). Files leave configs and
 //! become regular files in `$HOME` again, or with `delete` go from both (git keeps them).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -192,6 +192,7 @@ impl Linker<'_> {
                 ));
             }
         }
+        problems.extend(self.left_dangling(entries)?);
         if delete && problems.is_empty() {
             let paths: Vec<String> = entries
                 .iter()
@@ -210,6 +211,37 @@ impl Linker<'_> {
             bail!("nothing changed:\n{}", problems.join("\n"));
         }
         Ok(())
+    }
+
+    /// Repo links that stay but lead to or through a file that goes, in any
+    /// configs: other machines may use the inactive ones.
+    fn left_dangling(&self, entries: &[Entry]) -> Result<Vec<String>> {
+        const MAX_HOPS: usize = 40;
+        let gone: BTreeSet<PathBuf> = entries
+            .iter()
+            .map(|e| util::canonicalize_parent(&e.src))
+            .collect();
+        let mut out = Vec::new();
+        for name in self.manifest.all_configs() {
+            let root = configs_dir(self.repo, name);
+            for r in self.configs_files(name)?.unwrap_or_default() {
+                let link = root.join(r);
+                if gone.contains(&util::canonicalize_parent(&link)) {
+                    continue;
+                }
+                let hops =
+                    std::iter::successors(util::resolve_link(&link), |p| util::resolve_link(p));
+                if let Some(to) = hops.take(MAX_HOPS).find(|p| gone.contains(p)) {
+                    let to = to.strip_prefix(&self.repo_c).unwrap_or(&to);
+                    out.push(format!(
+                        "  {} links to repo/{}; remove that link first",
+                        self.repo_label(&link),
+                        to.display()
+                    ));
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn remove_files(&self, entries: &[Entry], delete: bool, state: &mut State) -> Result<()> {
