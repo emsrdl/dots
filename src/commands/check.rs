@@ -140,14 +140,14 @@ fn blocks(m: &Manifest, mine: &[String], set_up: bool, cols: usize) -> Vec<Strin
     let width = cols.saturating_sub(indent + KEY);
     let mut out = vec![String::new()];
     for (name, p) in &m.profiles {
-        let mark = match (set_up, mine.contains(name)) {
-            (false, _) => "",
-            (true, true) => "● ",
-            (true, false) => "  ",
-        };
+        out.push(match (set_up, mine.contains(name)) {
+            (false, _) => format!("  {name}"),
+            (true, true) => format!("  ● {name}  {}", ui::dim("active")),
+            (true, false) => format!("    {name}"),
+        });
         let when = p.when.as_ref().map_or("by hand".into(), |w| w.describe());
-        out.push(format!("  {mark}{name}  {}", ui::dim(&when)));
         for (key, items) in [
+            ("when", &vec![when]),
             ("configs", &p.configs),
             ("packages", &p.packages),
             ("setup", &p.setup),
@@ -195,15 +195,19 @@ mod tests {
             out,
             [
                 "",
-                "  ● base  always",
+                "  ● base  active",
+                "      when      always",
                 "      configs   base",
                 "",
-                "    desktop  by hand",
+                "    desktop",
+                "      when      by hand",
                 "      configs   base,",
                 "                extended, wm",
                 "      packages  hyprland",
                 "",
             ]
         );
+        let out = blocks(&m, &[], false, 30);
+        assert_eq!(out[1..3], ["  base", "    when      always"]);
     }
 }
