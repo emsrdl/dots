@@ -172,7 +172,10 @@ fn ask_commit(io: &mut Io, remote: bool, mut diff: impl FnMut() -> Result<()>) -
     };
     loop {
         match io.choose(q, "yYnNdD", Some('n'))? {
-            Some('d' | 'D') => diff()?,
+            Some('d' | 'D') => {
+                io.forget_question()?;
+                diff()?
+            }
             k => return Ok(matches!(k, Some('y' | 'Y'))),
         }
     }
