@@ -362,9 +362,10 @@ impl Git {
         use std::os::unix::process::ExitStatusExt;
         let (from, to) = self.uncommitted_trees()?;
         let mut c = self.cmd();
-        // git's default `LESS=FRX` leaves the diff on screen after `q`.
+        // git's default `LESS=FRX` prints a short diff straight to the terminal
+        // (F) and keeps any diff there after `q` (X); a preview should vanish.
         if std::env::var_os("LESS").is_none() {
-            c.env("LESS", "FR");
+            c.env("LESS", "R");
         }
         let st = c
             .args(["diff", "--stat", "--patch", &from, &to])
