@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.0](https://github.com/emsrdl/dots/compare/v0.10.0...v0.11.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* `when = { os = "windows" }` (or "win") is now an error; remove it from `dots.toml`.
+
+### Bug Fixes
+
+* reject os = "windows" in dots.toml ([#46](https://github.com/emsrdl/dots/issues/46)) ([dfcd978](https://github.com/emsrdl/dots/commit/dfcd978bdbff9dd03b834be9dee328ec60d97c83))
+
 ## [0.10.0](https://github.com/emsrdl/dots/compare/v0.9.0...v0.10.0) (2026-12-17)
 
 
