@@ -30,7 +30,7 @@ impl Env {
         fs::create_dir_all(&home).unwrap();
         fs::write(
             root.join("gitconfig"),
-            "[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n",
+            "[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n[maintenance]\n\tauto = false\n",
         )
         .unwrap();
         let repo = home.join(".files");

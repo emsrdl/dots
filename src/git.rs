@@ -307,19 +307,27 @@ impl Git {
         if !self.is_repo() || !self.has_commits() {
             return Ok(paths.to_vec());
         }
-        let list = |args: &[&str]| -> Result<Vec<String>> {
+        let list = |args: &[&str]| -> Result<String> {
             let mut all = vec!["--literal-pathspecs"];
             all.extend(args);
-            all.extend(["HEAD", "--"]);
+            all.push("--");
             all.extend(paths.iter().map(String::as_str));
-            let out = self.read(&all)?;
-            Ok(out.split('\0').map(str::to_string).collect())
+            self.read(&all)
         };
-        let known = list(&["ls-tree", "-z", "--name-only"])?;
-        let changed = list(&["diff", "-z", "--name-only", "--no-renames", "--no-ext-diff"])?;
+        let known = list(&["ls-tree", "-z", "--name-only", "HEAD"])?;
+        let known: Vec<&str> = known.split('\0').collect();
+        // `status`, not `diff`: diff rewrites the index despite GIT_OPTIONAL_LOCKS (V13).
+        let changed = list(&[
+            "status",
+            "-z",
+            "--porcelain",
+            "--no-renames",
+            "--untracked-files=no",
+        ])?;
+        let changed: Vec<&str> = changed.split('\0').filter_map(|l| l.get(3..)).collect();
         Ok(paths
             .iter()
-            .filter(|p| !known.contains(p) || changed.contains(p))
+            .filter(|p| !known.contains(&p.as_str()) || changed.contains(&p.as_str()))
             .cloned()
             .collect())
     }
@@ -575,6 +583,17 @@ mod tests {
             g.not_in_head(&all).unwrap(),
             ["changed", "staged", "new", "ignored"]
         );
+
+        // same content, new mtime: clean, and the index is not refreshed (V13)
+        let index = || std::fs::read(tmp.path().join(".git/index")).unwrap();
+        let before = index();
+        let f = std::fs::File::options()
+            .write(true)
+            .open(tmp.path().join("clean file"))
+            .unwrap();
+        f.set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(!g.not_in_head(&all).unwrap().contains(&all[0]));
+        assert_eq!(index(), before);
     }
 
     #[test]
