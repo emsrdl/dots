@@ -45,23 +45,39 @@ pub fn ask(msg: &str) -> String {
 /// after the text stays readable. Off with `-v` and when stderr is no TTY.
 pub struct Progress(Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>);
 
+fn write_err(s: &str) {
+    let _ = io::stderr().write_all(s.as_bytes());
+}
+
 pub fn progress(msg: &str) -> Progress {
-    if verbose() || !std::io::stderr().is_terminal() {
+    if verbose() || !io::stderr().is_terminal() || env::var_os("TERM").is_some_and(|t| t == "dumb")
+    {
         return Progress(None);
     }
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
+    // Drawn synchronously before any child starts so column 0 is reserved before
+    // an SSH/sudo prompt can write to /dev/tty.
     let cols = term_cols().unwrap_or(80);
     let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
-    eprint!("{} {}", cyan(FRAMES[0]), dim(&format!("{msg}...")));
+    write_err(&format!(
+        "{} {}",
+        cyan(FRAMES[0]),
+        dim(&format!("{msg}..."))
+    ));
     let (tx, rx) = mpsc::channel::<()>();
     let h = thread::spawn(move || {
         let mut i = 0;
         while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(80))
         {
             i = (i + 1) % FRAMES.len();
-            eprint!("\x1b7\r{}\x1b8", cyan(FRAMES[i]));
+            // Single write + DEC synchronized output (?2026) so the cursor never visibly jumps.
+            write_err(&format!(
+                "\x1b[?2026h\x1b7\r{}\x1b8\x1b[?2026l",
+                cyan(FRAMES[i])
+            ));
         }
+        write_err("\r\x1b[2K");
     });
     Progress(Some((tx, h)))
 }
@@ -71,7 +87,6 @@ impl Drop for Progress {
         if let Some((tx, h)) = self.0.take() {
             drop(tx);
             let _ = h.join();
-            eprint!("\r\x1b[2K");
         }
     }
 }
