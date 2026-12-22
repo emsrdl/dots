@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/emsrdl/dots/compare/v0.11.2...v0.11.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* redraw progress spinner atomically ([#52](https://github.com/emsrdl/dots/issues/52)) ([f8e9413](https://github.com/emsrdl/dots/commit/f8e9413a8d818221152fe3a30ce32870bcb7fb8e))
+
 ## [0.11.2](https://github.com/emsrdl/dots/compare/v0.11.1...v0.11.2) (2026-12-17)
 
 
