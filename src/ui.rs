@@ -55,24 +55,21 @@ pub fn progress(msg: &str) -> Progress {
         return Progress(None);
     }
     const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    const TICK: Duration = Duration::from_millis(80);
-    let msg = msg.to_string();
+    // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
+    // Drawn synchronously before any child starts so column 0 is reserved before
+    // an SSH/sudo prompt can write to /dev/tty.
+    let cols = term_cols().unwrap_or(80);
+    let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
+    write_err(&format!(
+        "{} {}",
+        cyan(FRAMES[0]),
+        dim(&format!("{msg}..."))
+    ));
     let (tx, rx) = mpsc::channel::<()>();
     let h = thread::spawn(move || {
-        // Fast steps never flash a spinner.
-        if !matches!(rx.recv_timeout(TICK), Err(mpsc::RecvTimeoutError::Timeout)) {
-            return;
-        }
-        // One row only: a wrapped line could not be erased. Room for "⠋ " and "...".
-        let cols = term_cols().unwrap_or(80);
-        let msg: String = msg.chars().take(cols.saturating_sub(6)).collect();
-        write_err(&format!(
-            "{} {}",
-            cyan(FRAMES[0]),
-            dim(&format!("{msg}..."))
-        ));
         let mut i = 0;
-        while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(TICK) {
+        while let Err(mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(80))
+        {
             i = (i + 1) % FRAMES.len();
             // Single write + DEC synchronized output (?2026) so the cursor never visibly jumps.
             write_err(&format!(
