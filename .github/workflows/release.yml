@@ -35,7 +35,7 @@ jobs:
       # tag yet. release-please finds releases by tag; if it planned the next release PR
       # in the same run it would re-count already released commits (§B.7). So: create
       # the release, tag it right away, and only then plan the next release PR.
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: rp
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -49,7 +49,7 @@ jobs:
           TAG: ${{ steps.rp.outputs.tag_name }}
           SHA: ${{ steps.rp.outputs.sha }}
         run: gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${TAG}" -f sha="${SHA}" --silent
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
